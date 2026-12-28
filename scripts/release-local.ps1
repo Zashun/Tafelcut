@@ -19,9 +19,6 @@ if ($Version -notmatch '^\d+\.\d+\.\d+$') {
 if (-not (Test-Path $KeyPath)) {
     throw "Signatur-Key nicht gefunden: $KeyPath"
 }
-if (-not (Test-Path (Join-Path $Root "src-tauri\resources\bin\ffmpeg.exe"))) {
-    throw "Lokales FFmpeg fehlt unter src-tauri\resources\bin\ffmpeg.exe"
-}
 
 $tag = "v$Version"
 Write-Host "==> Starte lokalen Schnell-Release fuer Tafelcut $tag..." -ForegroundColor Cyan

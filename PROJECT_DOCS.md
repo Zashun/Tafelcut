@@ -225,6 +225,9 @@ python main.py --mode find-highlights --project-json <in.json> --output-json <ou
     - `release-local.ps1` schreibt `latest.json` nun strikt als UTF-8 **ohne BOM** (PowerShell 5.1 `Set-Content -Encoding UTF8` hatte ein BOM geschrieben, das `serde_json` im Tauri-Updater blockiert).
     - Hintergrund-Update-Prüfung auf alle **5 Minuten** sowie bei **Fenster-Fokus** (ab 2 Min. Abstand) verkürzt, damit Updates auch bei länger geöffnetem Tafelcut sofort auftauchen.
     - Neuer **„Nach Updates suchen“**-Button (inkl. direktem Installieren-Button & Statusanzeige) direkt im System-Modal (`SetupCheckModal.tsx`).
+28. **Version 0.9.4 – Schlanker ~7-MB-Installer & einmaliger FFmpeg-Download im Ein-Klick-Setup (`tauri.conf.json`, `system_check.rs`, `release-local.ps1`, `release.yml`):**
+    - `ffmpeg.exe` & `ffprobe.exe` werden nicht mehr in jeden Update-Installer eingebacken (Installer schrumpft von ~178 MB auf wenige MB → Sekunden-Upload & Sekunden-Update).
+    - `ensure_ffmpeg_available_for_setup()` lädt auf neuen PCs beim Ein-Klick-Setup einmalig `ffmpeg-release-essentials.zip` direkt per HTTP-Stream nach `%APPDATA%\Tafelcut\bin\` (überlebt alle künftigen App-Updates dauerhaft).
 
 ---
 

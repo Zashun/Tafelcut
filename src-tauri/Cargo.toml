@@ -1,6 +1,6 @@
 [package]
 name = "tafelcut-v2"
-version = "0.9.3"
+version = "0.9.4"
 description = "Tafelcut v2 – KI-gestützter Let's-Play-Vorschnitt-Editor"
 authors = ["Tafelcut"]
 edition = "2021"

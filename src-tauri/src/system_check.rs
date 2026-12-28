@@ -756,57 +756,169 @@ fn run_logged_command(
     Ok(())
 }
 
-fn ensure_ffmpeg_available_for_setup(app: &AppHandle) {
+const FFMPEG_ESSENTIALS_ZIP_URL: &str =
+    "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip";
+
+async fn ensure_ffmpeg_available_for_setup(app: &AppHandle) -> Result<(), String> {
     if check_ffmpeg().0 {
-        return;
+        return Ok(());
     }
+
+    let bin_dir = managed_bin_dir()?;
+    let target_ffmpeg = bin_dir.join("ffmpeg.exe");
+    let target_ffprobe = bin_dir.join("ffprobe.exe");
+    if target_ffmpeg.exists() && target_ffprobe.exists() {
+        return Ok(());
+    }
+
     emit_setup(
         app,
         "install_ffmpeg",
-        19,
-        "Installiere Video-Werkzeug (FFmpeg) automatisch...",
-        Some("winget install -e --id Gyan.FFmpeg --silent".to_string()),
+        10,
+        "Lade Video-Werkzeug (FFmpeg) einmalig nach %APPDATA%\\Tafelcut\\bin herunter...",
+        Some(format!("GET {FFMPEG_ESSENTIALS_ZIP_URL}")),
         "running",
         None,
     );
-    let _ = crate::hidden_cmd("winget")
-        .args([
-            "install",
-            "-e",
-            "--id",
-            "Gyan.FFmpeg",
-            "--silent",
-            "--accept-package-agreements",
-            "--accept-source-agreements",
-        ])
-        .output();
 
-    // Copy newly installed ffmpeg/ffprobe into %APPDATA%\Tafelcut\bin so current process finds it immediately
-    if let (Ok(bin_dir), Some(local_app)) = (managed_bin_dir(), dirs::data_local_dir()) {
-        let winget_pkgs = local_app.join("Microsoft").join("WinGet").join("Packages");
-        if let Ok(entries) = fs::read_dir(&winget_pkgs) {
-            for entry in entries.flatten() {
-                let name = entry.file_name().to_string_lossy().to_lowercase();
-                if name.contains("ffmpeg") {
-                    if let Ok(sub) = fs::read_dir(entry.path()) {
-                        for s in sub.flatten() {
-                            let b = s.path().join("bin");
-                            if b.join("ffmpeg.exe").exists() {
-                                let _ = fs::copy(b.join("ffmpeg.exe"), bin_dir.join("ffmpeg.exe"));
-                                if b.join("ffprobe.exe").exists() {
-                                    let _ = fs::copy(
-                                        b.join("ffprobe.exe"),
-                                        bin_dir.join("ffprobe.exe"),
-                                    );
-                                }
-                                break;
-                            }
-                        }
-                    }
-                }
+    let client = reqwest::Client::builder()
+        .user_agent("Tafelcut-v2-Installer")
+        .build()
+        .map_err(|e| format!("HTTP-Client Fehler (FFmpeg): {e}"))?;
+
+    let resp = client
+        .get(FFMPEG_ESSENTIALS_ZIP_URL)
+        .send()
+        .await
+        .map_err(|e| format!("FFmpeg-Download fehlgeschlagen (Internet prüfen): {e}"))?;
+
+    if !resp.status().is_success() {
+        return Err(format!("FFmpeg-Download HTTP-Fehler: {}", resp.status()));
+    }
+
+    let total = resp.content_length().unwrap_or(0);
+    let zip_path = bin_dir.join("ffmpeg-download.zip");
+    let mut file = fs::File::create(&zip_path)
+        .map_err(|e| format!("Konnte {:?} nicht anlegen: {e}", zip_path))?;
+
+    let mut stream = resp.bytes_stream();
+    let mut downloaded: u64 = 0;
+    let mut last_pct: u32 = 10;
+
+    while let Some(chunk_res) = stream.next().await {
+        let chunk = chunk_res.map_err(|e| format!("FFmpeg Download-Stream Fehler: {e}"))?;
+        file.write_all(&chunk)
+            .map_err(|e| format!("Schreibfehler bei ffmpeg.zip: {e}"))?;
+        downloaded += chunk.len() as u64;
+        if total > 0 {
+            let pct = 10 + ((downloaded as f64 / total as f64) * 12.0) as u32;
+            if pct > last_pct {
+                last_pct = pct;
+                emit_setup(
+                    app,
+                    "install_ffmpeg",
+                    pct,
+                    format!(
+                        "Lade Video-Werkzeug (FFmpeg) herunter ({:.1} / {:.1} MB)...",
+                        downloaded as f64 / 1_048_576.0,
+                        total as f64 / 1_048_576.0
+                    ),
+                    None,
+                    "running",
+                    None,
+                );
             }
         }
     }
+    drop(file);
+
+    emit_setup(
+        app,
+        "install_ffmpeg",
+        23,
+        "Entpacke ffmpeg.exe & ffprobe.exe nach %APPDATA%\\Tafelcut\\bin...",
+        None,
+        "running",
+        None,
+    );
+
+    let zip_clone = zip_path.clone();
+    let bin_clone = bin_dir.clone();
+    let extract_res = tokio::task::spawn_blocking(move || -> Result<(), String> {
+        let tmp_dir = bin_clone.join("_ffmpeg_extract");
+        let _ = fs::remove_dir_all(&tmp_dir);
+        fs::create_dir_all(&tmp_dir)
+            .map_err(|e| format!("Temporärer Entpack-Ordner fehlgeschlagen: {e}"))?;
+
+        let tar_ok = crate::hidden_cmd("tar.exe")
+            .args(["-xf"])
+            .arg(&zip_clone)
+            .args(["-C"])
+            .arg(&tmp_dir)
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+
+        if !tar_ok {
+            let ps_res = crate::hidden_cmd("powershell")
+                .args([
+                    "-NoProfile",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-Command",
+                    &format!(
+                        "Expand-Archive -Path '{}' -DestinationPath '{}' -Force",
+                        zip_clone.display(),
+                        tmp_dir.display()
+                    ),
+                ])
+                .output()
+                .map_err(|e| format!("FFmpeg-Entpacken fehlgeschlagen: {e}"))?;
+            if !ps_res.status.success() {
+                let _ = fs::remove_file(&zip_clone);
+                let _ = fs::remove_dir_all(&tmp_dir);
+                return Err(format!(
+                    "Konnte ffmpeg.zip nicht entpacken: {}",
+                    String::from_utf8_lossy(&ps_res.stderr)
+                ));
+            }
+        }
+
+        let mut got_ffmpeg = false;
+        if let Ok(entries) = fs::read_dir(&tmp_dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                let candidates = [p.join("bin"), p.clone()];
+                for cand in candidates {
+                    if cand.join("ffmpeg.exe").exists() {
+                        fs::copy(cand.join("ffmpeg.exe"), bin_clone.join("ffmpeg.exe"))
+                            .map_err(|e| format!("Kopieren von ffmpeg.exe fehlgeschlagen: {e}"))?;
+                        got_ffmpeg = true;
+                        if cand.join("ffprobe.exe").exists() {
+                            let _ =
+                                fs::copy(cand.join("ffprobe.exe"), bin_clone.join("ffprobe.exe"));
+                        }
+                        break;
+                    }
+                }
+                if got_ffmpeg {
+                    break;
+                }
+            }
+        }
+
+        let _ = fs::remove_file(&zip_clone);
+        let _ = fs::remove_dir_all(&tmp_dir);
+
+        if !got_ffmpeg {
+            return Err("ffmpeg.exe wurde im heruntergeladenen Archiv nicht gefunden.".to_string());
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("Entpack-Task Fehler: {e}"))?;
+
+    extract_res
 }
 
 #[tauri::command]
@@ -825,9 +937,8 @@ pub async fn setup_python_worker(app: AppHandle) -> Result<SystemCheckResult, St
         // Ensure Ollama is installed and running (silent user-level install on fresh PCs)
         ensure_ollama_installed_and_running(&app).await?;
 
-        // Ensure FFmpeg is available even if portable bin/ was not copied alongside the .exe
-        let app_ff = app.clone();
-        let _ = tokio::task::spawn_blocking(move || ensure_ffmpeg_available_for_setup(&app_ff)).await;
+        // Ensure FFmpeg & FFprobe are installed once in %APPDATA%\Tafelcut\bin (survives all updates)
+        ensure_ffmpeg_available_for_setup(&app).await?;
 
         let venv_dir = managed_worker_venv_dir()?;
         let venv_python = venv_dir.join("Scripts").join("python.exe");

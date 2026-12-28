@@ -1359,7 +1359,7 @@ export function App() {
         autoBackgroundProxyForMp4={autoProxyForMp4}
         cacheStats={cacheStats}
         cleaningCache={cleaningCache}
-        appVersion="0.9.3"
+        appVersion="0.9.4"
         checkingUpdate={checkingUpdate}
         updateCheckMessage={updateCheckMessage}
         availableUpdateVersion={pendingUpdate?.version ?? null}
