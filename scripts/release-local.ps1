@@ -70,8 +70,13 @@ $latestObj | ConvertTo-Json -Depth 5 | Set-Content -Path $latestJsonPath -Encodi
 
 # 4. GitHub Release direkt hochladen (ohne 8-Minuten-Cloud-Build)
 Write-Host "==> Veroeffentliche Release $tag auf GitHub ($Repo)..." -ForegroundColor Cyan
-$existing = gh release view $tag --repo $Repo 2>$null
-if ($LASTEXITCODE -eq 0) {
+$prevEap = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
+gh release view $tag --repo $Repo *> $null
+$releaseExists = ($LASTEXITCODE -eq 0)
+$ErrorActionPreference = $prevEap
+
+if ($releaseExists) {
     gh release upload $tag $installer $sigFile $latestJsonPath --repo $Repo --clobber
 } else {
     gh release create $tag $installer $sigFile $latestJsonPath `

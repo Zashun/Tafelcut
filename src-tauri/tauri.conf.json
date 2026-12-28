@@ -60,7 +60,8 @@
     "windows": {
       "nsis": {
         "languages": ["German"],
-        "displayLanguageSelector": false
+        "displayLanguageSelector": false,
+        "compression": "zlib"
       }
     }
   },
