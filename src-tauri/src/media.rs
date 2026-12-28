@@ -689,7 +689,7 @@ pub async fn create_project_from_video(
         );
 
         Ok(ProjectState {
-            version: "0.9.0".to_string(),
+            version: "0.9.1".to_string(),
             id: Uuid::new_v4().to_string(),
             name,
             is_demo: false,

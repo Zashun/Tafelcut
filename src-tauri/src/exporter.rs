@@ -1254,6 +1254,31 @@ fn resolve_windows_bold_font() -> Option<PathBuf> {
     None
 }
 
+fn probe_audio_stream_count(video_path: &str) -> Option<u32> {
+    let out = crate::hidden_cmd("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "a",
+            "-show_entries",
+            "stream=index",
+            "-of",
+            "csv=p=0",
+            video_path,
+        ])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let count = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .count();
+    Some(count as u32)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_highlight_video(
     project: &ProjectState,
@@ -1272,14 +1297,18 @@ fn render_highlight_video(
     }
 
     // Use 720p proxy for fast preview when available; always use original source for final export
-    let input_video = if is_preview {
-        project
+    let (input_video, using_proxy) = if is_preview {
+        if let Some(proxy) = project
             .proxy_video_path
             .as_deref()
             .filter(|p| !p.trim().is_empty() && Path::new(p).exists())
-            .unwrap_or(&project.source_video_path)
+        {
+            (proxy, true)
+        } else {
+            (project.source_video_path.as_str(), false)
+        }
     } else {
-        &project.source_video_path
+        (project.source_video_path.as_str(), false)
     };
 
     if input_video.trim().is_empty() || !Path::new(input_video).exists() {
@@ -1303,21 +1332,51 @@ fn render_highlight_video(
         (1080_u32, 1920_u32)
     };
 
-    let audio_indices = match export_cfg_opt {
-        Some(ec) => non_duplicate_audio_indices(project, ec),
-        None => {
-            let mut idx: Vec<u32> = project
-                .audio_tracks
-                .iter()
-                .filter(|t| !t.is_duplicate)
-                .map(|t| t.index)
-                .collect();
-            if idx.is_empty() && !project.audio_tracks.is_empty() {
-                idx.push(project.audio_tracks[0].index);
+    // Probe actual audio stream count of `input_video` so we NEVER reference `:a:1+` on a 1-track
+    // 720p proxy (or a mismatched source file), which would fail FFmpeg filtergraph binding.
+    let actual_audio_count = probe_audio_stream_count(input_video);
+
+    let mut audio_indices: Vec<u32> = if using_proxy {
+        // The 720p proxy always contains at most 1 mixed stereo audio stream (`0:a:0`)
+        if actual_audio_count.unwrap_or(1) > 0 {
+            vec![0]
+        } else {
+            Vec::new()
+        }
+    } else {
+        match export_cfg_opt {
+            Some(ec) => non_duplicate_audio_indices(project, ec),
+            None => {
+                // If OBS recorded a dedicated mix-sum track (Game + all Mics), use that single
+                // track instead of double-mixing the sum track together with its sub-tracks.
+                if let Some(mix_track) = project
+                    .audio_tracks
+                    .iter()
+                    .find(|t| !t.is_duplicate && t.is_mix_sum)
+                {
+                    vec![mix_track.index]
+                } else {
+                    let mut idx: Vec<u32> = project
+                        .audio_tracks
+                        .iter()
+                        .filter(|t| !t.is_duplicate)
+                        .map(|t| t.index)
+                        .collect();
+                    if idx.is_empty() && !project.audio_tracks.is_empty() {
+                        idx.push(project.audio_tracks[0].index);
+                    }
+                    idx
+                }
             }
-            idx
         }
     };
+
+    if let Some(max_streams) = actual_audio_count {
+        audio_indices.retain(|&idx| idx < max_streams);
+        if audio_indices.is_empty() && max_streams > 0 {
+            audio_indices.push(0);
+        }
+    }
 
     let n = clips.len();
     let clip_durs: Vec<f64> = clips

@@ -216,6 +216,8 @@ python main.py --mode find-highlights --project-json <in.json> --output-json <ou
     - **CapCut-Wellenform & Skalierung:** Satte, gefüllte Verlauf-Wellenform in abgerundeten Clip-Karten, 3 Spurhöhen (`S / M / L`: `72 / 112 / 156 px`), griffiger 15-px-Scrollbalken (`.timeline-scrollbar`) und bis zu 65 % Fensterhöhe ziehbarer Timeline-Splitter.
     - **Kein Überlagern + bewusstes Verbinden + Präzisions-Schnitt:** `clampCutWithoutOverlap()` verhindert Schnitt-Überlagerungen; nahe Schnitte (`≤ 1,0 s`) zeigen ein explizites `🔗`-Verbinden-Symbol (`mergeAdjacentCuts`). Magnetische Schnitt-Führungslinie (`B`) + `I` / `O` / `Entf` (Mark-In / Mark-Out).
     - **Interaktive 8-Schritte-Click-Tour (`SpotlightTour.tsx`):** Geführtes Spotlight-Tutorial beim Erststart und jederzeit über `? Tour` in der Top-Bar.
+25. **Version 0.9.1 – Bugfix Highlight-Vorschau bei Multi-Spur-Aufnahmen mit Proxy (`exporter.rs`):**
+    - `render_highlight_video()` prüft nun per `probe_audio_stream_count()` die tatsächliche Anzahl der Audiospuren in der gewählten Eingabedatei und nutzt bei der 720p-Proxy-Vorschau ausschließlich `0:a:0` (statt die 5 Spuren des Originals auf dem 1-Spur-Proxy anzusprechen, was zu `Stream specifier ':a:1' matches no streams` führte). Bei Multi-Spur-Originalen mit OBS-Summenspur (`is_mix_sum`) wird zudem direkt die Summenspur genutzt, um Doppel-Mixing zu vermeiden.
 
 ---
 
