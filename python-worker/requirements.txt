@@ -1,0 +1,10 @@
+numpy>=1.26.0
+requests>=2.32.0
+opencv-python-headless>=4.10.0
+faster-whisper>=1.1.0
+# torch & torchaudio werden gezielt über den NVIDIA CUDA-Index (cu124) installiert,
+# damit PyPI nicht versehentlich CPU-only torch darüber installiert.
+silero-vad>=5.1.2
+audio-separator[gpu]>=0.24.0
+onnxruntime-gpu>=1.19.0,<1.24.0
+Pillow>=10.4.0

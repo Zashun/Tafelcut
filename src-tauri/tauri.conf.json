@@ -1,0 +1,78 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Tafelcut",
+  "version": "0.8.0",
+  "identifier": "de.tafelcut.v2",
+  "build": {
+    "beforeDevCommand": "npm.cmd run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm.cmd run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "Tafelcut v0.8 – KI-gestützter Let's-Play-Vorschnitt-Editor",
+        "width": 1440,
+        "height": 900,
+        "minWidth": 1180,
+        "minHeight": 720,
+        "resizable": true
+      }
+    ],
+    "security": {
+      "assetProtocol": {
+        "enable": true,
+        "scope": {
+          "requireLiteralLeadingDot": false,
+          "allow": ["$APPDATA/**", "$LOCALAPPDATA/**", "**"]
+        }
+      },
+      "csp": "default-src 'self'; img-src 'self' asset: http://asset.localhost https://asset.localhost data: blob:; media-src 'self' asset: http://asset.localhost https://asset.localhost data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' http://localhost:11434 http://127.0.0.1:11434 ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "createUpdaterArtifacts": true,
+    "targets": ["nsis"],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/icon.ico",
+      "icons/icon.png"
+    ],
+    "resources": {
+      "resources/bin/ffmpeg.exe": "bin/ffmpeg.exe",
+      "resources/bin/ffprobe.exe": "bin/ffprobe.exe",
+      "../python-worker/main.py": "python-worker/main.py",
+      "../python-worker/models.py": "python-worker/models.py",
+      "../python-worker/requirements.txt": "python-worker/requirements.txt",
+      "../python-worker/stages/__init__.py": "python-worker/stages/__init__.py",
+      "../python-worker/stages/stage0_inspect_tracks.py": "python-worker/stages/stage0_inspect_tracks.py",
+      "../python-worker/stages/stage1_inspect_proxy.py": "python-worker/stages/stage1_inspect_proxy.py",
+      "../python-worker/stages/stage2_vocal_sep.py": "python-worker/stages/stage2_vocal_sep.py",
+      "../python-worker/stages/stage3_vad_whisper.py": "python-worker/stages/stage3_vad_whisper.py",
+      "../python-worker/stages/stage4_text_llm.py": "python-worker/stages/stage4_text_llm.py",
+      "../python-worker/stages/stage5_visual_check.py": "python-worker/stages/stage5_visual_check.py",
+      "../python-worker/stages/stage6_episode_split.py": "python-worker/stages/stage6_episode_split.py",
+      "../python-worker/stages/stage7_highlights.py": "python-worker/stages/stage7_highlights.py"
+    },
+    "windows": {
+      "nsis": {
+        "languages": ["German"],
+        "displayLanguageSelector": false
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDZGQTAyRTUwOTA3MDU1MjMKUldRalZYQ1FVQzZnYjJuS3JZWTZ4VEtUbXhPYUdLOVgwdnpaMm1Vck03bytpN25SUVE0ZFd0WE0K",
+      "endpoints": [
+        "https://github.com/Zashun/Tafelcut/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
+  }
+}

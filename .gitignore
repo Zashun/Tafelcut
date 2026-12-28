@@ -1,0 +1,35 @@
+# Dependencies & Build outputs
+node_modules/
+dist/
+release/
+src-tauri/target/
+src-tauri/gen/
+
+# Large bundled FFmpeg binaries (downloaded automatically in CI & copied locally)
+src-tauri/resources/bin/
+
+# Python virtualenvs & caches
+python-worker/.venv/
+python-worker/**/__pycache__/
+python-worker/**/.pytest_cache/
+*.pyc
+
+# Signing keys & secrets (NEVER commit!)
+*.key
+*.key.pub
+.env
+.env.*
+
+# User media & project files
+*.tafelcut
+*.mp4
+*.mkv
+*.mov
+*.wav
+*.webm
+
+# OS & IDE noise
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

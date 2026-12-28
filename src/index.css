@@ -1,0 +1,83 @@
+@import "tailwindcss";
+
+@theme {
+  --color-nle-bg: #0d0f14;
+  --color-nle-panel: #13161e;
+  --color-nle-surface: #1a1f2b;
+  --color-nle-elevated: #252b3b;
+  --color-nle-border: #272e3f;
+  --color-nle-accent: #38bdf8;
+  --color-nle-cut: #ef4444;
+  --color-nle-manual: #f97316;
+  --color-nle-redzone: #10b981;
+  --color-nle-episode: #a855f7;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    background-color: #0d0f14;
+    color: #e6eaf2;
+    color-scheme: dark;
+    font-family: Inter, "Segoe UI", system-ui, -apple-system, sans-serif;
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: #323b50 #11141c;
+  }
+
+  *::-webkit-scrollbar {
+    width: 7px;
+    height: 7px;
+  }
+
+  *::-webkit-scrollbar-track {
+    background: #11141c;
+  }
+
+  *::-webkit-scrollbar-thumb {
+    background: #323b50;
+    border-radius: 4px;
+  }
+
+  *::-webkit-scrollbar-thumb:hover {
+    background: #465370;
+  }
+}
+
+.cut-hatched-disabled {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    rgba(100, 116, 139, 0.25),
+    rgba(100, 116, 139, 0.25) 6px,
+    rgba(30, 41, 59, 0.45) 6px,
+    rgba(30, 41, 59, 0.45) 12px
+  );
+}
+
+.redzone-striped {
+  background-image: repeating-linear-gradient(
+    45deg,
+    rgba(16, 185, 129, 0.16),
+    rgba(16, 185, 129, 0.16) 8px,
+    rgba(5, 150, 105, 0.06) 8px,
+    rgba(5, 150, 105, 0.06) 16px
+  );
+}
+
+.protected-cut-overlay {
+  background-image: repeating-linear-gradient(
+    45deg,
+    rgba(16, 185, 129, 0.35),
+    rgba(16, 185, 129, 0.35) 5px,
+    rgba(13, 15, 20, 0.72) 5px,
+    rgba(13, 15, 20, 0.72) 10px
+  );
+}

@@ -1,0 +1,61 @@
+name: Release Tafelcut (Windows Installer + Auto-Update)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build artifacts
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+
+      - name: Download FFmpeg release essentials for Windows bundle
+        shell: pwsh
+        run: |
+          $url = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"
+          $zip = "$env:RUNNER_TEMP\ffmpeg.zip"
+          $ext = "$env:RUNNER_TEMP\ffmpeg-extract"
+          Invoke-WebRequest -Uri $url -OutFile $zip
+          Expand-Archive -Path $zip -DestinationPath $ext -Force
+          $binDir = Get-ChildItem -Path $ext -Recurse -Filter "ffmpeg.exe" | Select-Object -First 1 -ExpandProperty DirectoryName
+          New-Item -ItemType Directory -Path "src-tauri/resources/bin" -Force | Out-Null
+          Copy-Item "$binDir\ffmpeg.exe" "src-tauri/resources/bin/ffmpeg.exe" -Force
+          Copy-Item "$binDir\ffprobe.exe" "src-tauri/resources/bin/ffprobe.exe" -Force
+          Get-ChildItem "src-tauri/resources/bin"
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build NSIS Installer & Publish GitHub Release + latest.json
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        with:
+          tagName: v__VERSION__
+          releaseName: 'Tafelcut v__VERSION__'
+          releaseBody: 'Installiere dieses Update direkt über die automatische Update-Benachrichtigung in Tafelcut oder lade den Windows-Installer (`Tafelcut_*_x64-setup.exe`) herunter.'
+          releaseDraft: false
+          prerelease: false
+          args: --bundles nsis
