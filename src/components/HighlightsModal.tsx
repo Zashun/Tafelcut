@@ -2,8 +2,11 @@ import { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   Check,
+  CheckCircle2,
   Clapperboard,
+  Download,
   Film,
+  FolderOutput,
   Loader2,
   Play,
   RotateCcw,
@@ -16,10 +19,12 @@ import {
 } from 'lucide-react';
 import {
   cancelHighlightPreview,
+  exportHighlightStandalone,
   findHighlights,
   listenHighlightPreviewProgress,
   openHighlightPreviewWindow,
   renderHighlightPreview,
+  saveHighlightPreviewToExport,
   toMediaSrc,
   type HighlightPreviewProgressEvent,
 } from '../services/tauriBridge';
@@ -63,6 +68,9 @@ export function HighlightsModal({
 
   const [isSearching, setIsSearching] = useState(false);
   const [isRenderingPreview, setIsRenderingPreview] = useState(false);
+  const [isExportingHighlight, setIsExportingHighlight] = useState(false);
+  const [lastPreviewFormat, setLastPreviewFormat] = useState<HighlightFormat | null>(null);
+  const [savedExportPath, setSavedExportPath] = useState<string | null>(null);
   const [renderProgress, setRenderProgress] = useState<HighlightPreviewProgressEvent | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [mediaUrl, setMediaUrl] = useState<string | null>(null);
@@ -87,13 +95,13 @@ export function HighlightsModal({
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !isSearching && !isRenderingPreview) {
+      if (e.key === 'Escape' && !isSearching && !isRenderingPreview && !isExportingHighlight) {
         onClose();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose, isSearching, isRenderingPreview]);
+  }, [open, onClose, isSearching, isRenderingPreview, isExportingHighlight]);
 
   useEffect(() => {
     if (!open) return;
@@ -159,12 +167,15 @@ export function HighlightsModal({
     v.play().catch(() => {});
   };
 
+  const isBusy = isRenderingPreview || isExportingHighlight;
+
   const handleRenderAndWatch = async () => {
     if (selectedClips.length === 0) {
       setErrorMsg('Bitte wähle mindestens einen Highlight-Clip aus.');
       return;
     }
     setErrorMsg(null);
+    setSavedExportPath(null);
     videoRef.current?.pause();
     setPreviewingClipId(null);
     setIsRenderingPreview(true);
@@ -175,6 +186,7 @@ export function HighlightsModal({
     });
     try {
       const previewPath = await renderHighlightPreview(project, cfg.previewFormat);
+      setLastPreviewFormat(cfg.previewFormat);
       const title = `${project.name} – Highlight-Vorschau (${
         cfg.previewFormat === 'vertical' ? '9:16' : '16:9'
       })`;
@@ -191,6 +203,52 @@ export function HighlightsModal({
     } finally {
       setIsRenderingPreview(false);
       setRenderProgress(null);
+    }
+  };
+
+  const handleExportStandalone = async () => {
+    if (selectedClips.length === 0) {
+      setErrorMsg('Bitte wähle mindestens einen Highlight-Clip aus.');
+      return;
+    }
+    setErrorMsg(null);
+    setSavedExportPath(null);
+    videoRef.current?.pause();
+    setPreviewingClipId(null);
+    setIsExportingHighlight(true);
+    setRenderProgress({
+      percent: 1,
+      message: `Exportiere Highlight (${cfg.previewFormat === 'vertical' ? '1080×1920' : '1920×1080'})…`,
+      status: 'running',
+    });
+    try {
+      const outPath = await exportHighlightStandalone(project, cfg.previewFormat);
+      setSavedExportPath(outPath);
+      onShowToast(`Highlight-Video exportiert: ${outPath}`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.toLowerCase().includes('abgebrochen')) {
+        onShowToast('Highlight-Export abgebrochen');
+      } else {
+        setErrorMsg(msg);
+        onShowToast('Highlight-Export fehlgeschlagen');
+      }
+    } finally {
+      setIsExportingHighlight(false);
+      setRenderProgress(null);
+    }
+  };
+
+  const handleSavePreviewToExport = async () => {
+    setErrorMsg(null);
+    try {
+      const outPath = await saveHighlightPreviewToExport(project, cfg.previewFormat);
+      setSavedExportPath(outPath);
+      onShowToast(`Vorschau in Export-Ordner gespeichert: ${outPath}`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setErrorMsg(msg);
+      onShowToast('Übernehmen fehlgeschlagen');
     }
   };
 
@@ -228,7 +286,7 @@ export function HighlightsModal({
             <button
               type="button"
               onClick={() => void handleFindHighlights()}
-              disabled={isSearching || isRenderingPreview}
+              disabled={isSearching || isBusy}
               className="h-8 px-3.5 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-semibold flex items-center gap-1.5 cursor-pointer"
             >
               {isSearching ? (
@@ -241,7 +299,7 @@ export function HighlightsModal({
             <button
               type="button"
               onClick={onClose}
-              disabled={isSearching || isRenderingPreview}
+              disabled={isSearching || isBusy}
               className="p-1.5 rounded-lg hover:bg-[#252b3b] text-slate-400 hover:text-slate-100 disabled:opacity-40 cursor-pointer"
             >
               <X className="w-4 h-4" />
@@ -539,9 +597,9 @@ export function HighlightsModal({
           </div>
         </div>
 
-        {/* Footer: Format Choice + Live Progress + Render & Watch in Second Window */}
+        {/* Footer: Format Choice + Live Progress + Preview / Standalone Export */}
         <div className="px-5 py-3 bg-[#171b26] border-t border-[#272e3f] flex flex-col gap-2.5 shrink-0">
-          {isRenderingPreview && renderProgress && (
+          {isBusy && renderProgress && (
             <div className="px-3 py-2 rounded-lg bg-[#0f131c] border border-sky-500/30 space-y-1.5">
               <div className="flex items-center justify-between gap-2 text-[11px]">
                 <span className="text-sky-200 font-medium truncate">
@@ -564,9 +622,27 @@ export function HighlightsModal({
             </div>
           )}
 
+          {savedExportPath && !isBusy && (
+            <div className="px-3 py-2 rounded-lg bg-emerald-500/12 border border-emerald-500/40 text-emerald-200 text-[11px] flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                <span className="truncate">
+                  Gespeichert unter: <strong className="font-mono">{savedExportPath}</strong>
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSavedExportPath(null)}
+                className="text-emerald-300 hover:text-white cursor-pointer shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <span className="text-[11px] text-slate-400">Vorschau-Format:</span>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[11px] text-slate-400">Format:</span>
               <div className="flex rounded-lg bg-[#0d0f14] border border-[#2c3448] p-0.5 text-[11px]">
                 {(
                   [
@@ -577,7 +653,7 @@ export function HighlightsModal({
                   <button
                     key={id}
                     type="button"
-                    disabled={isRenderingPreview}
+                    disabled={isBusy}
                     onClick={() => onUpdateConfig({ previewFormat: id })}
                     className={`px-2.5 py-1 rounded-md flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-45 ${
                       cfg.previewFormat === id
@@ -590,14 +666,20 @@ export function HighlightsModal({
                   </button>
                 ))}
               </div>
+              <span
+                className="text-[10px] text-slate-500 font-mono truncate max-w-[230px]"
+                title={`Export-Zielordner: ${project.exportConfig.outputDir}`}
+              >
+                → {project.exportConfig.outputDir}
+              </span>
             </div>
 
-            <div className="flex items-center gap-2">
-              {isRenderingPreview ? (
+            <div className="flex flex-wrap items-center gap-2">
+              {isBusy ? (
                 <button
                   type="button"
                   onClick={() => void handleCancelRender()}
-                  className="h-9 px-4 rounded-lg bg-rose-600/20 hover:bg-rose-600/35 border border-rose-500/45 text-rose-200 font-medium flex items-center gap-1.5 cursor-pointer"
+                  className="h-9 px-3.5 rounded-lg bg-rose-600/20 hover:bg-rose-600/35 border border-rose-500/45 text-rose-200 font-medium flex items-center gap-1.5 cursor-pointer"
                 >
                   <Square className="w-3.5 h-3.5 fill-current" />
                   <span>Abbrechen</span>
@@ -606,28 +688,63 @@ export function HighlightsModal({
                 <button
                   type="button"
                   onClick={onClose}
-                  className="h-9 px-4 rounded-lg bg-[#1a1f2b] hover:bg-[#252b3b] border border-[#2c3448] text-slate-200 cursor-pointer"
+                  className="h-9 px-3.5 rounded-lg bg-[#1a1f2b] hover:bg-[#252b3b] border border-[#2c3448] text-slate-200 cursor-pointer"
                 >
                   Schließen
                 </button>
               )}
+
+              {lastPreviewFormat === cfg.previewFormat && !isBusy && (
+                <button
+                  type="button"
+                  onClick={() => void handleSavePreviewToExport()}
+                  title="Übernimmt die eben gerenderte Vorschau-Datei sofort (ohne Neurendering) in deinen Export-Ordner"
+                  className="h-9 px-3.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/50 text-amber-200 font-semibold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <FolderOutput className="w-3.5 h-3.5" />
+                  <span>Vorschau übernehmen</span>
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={() => void handleRenderAndWatch()}
-                disabled={selectedClips.length === 0 || isRenderingPreview}
-                className="h-9 px-4 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-45 text-white font-semibold flex items-center gap-1.5 cursor-pointer"
+                disabled={selectedClips.length === 0 || isBusy}
+                className="h-9 px-3.5 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-45 text-white font-semibold flex items-center gap-1.5 cursor-pointer"
               >
                 {isRenderingPreview ? (
                   <>
                     <Loader2 className="w-4 h-4 animate-spin" />
                     <span>
-                      Rendere… {renderProgress ? `${renderProgress.percent}%` : ''}
+                      Vorschau… {renderProgress ? `${renderProgress.percent}%` : ''}
                     </span>
                   </>
                 ) : (
                   <>
                     <Play className="w-4 h-4 fill-current" />
-                    <span>Highlight-Video anschauen</span>
+                    <span>Vorschau anschauen</span>
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handleExportStandalone()}
+                disabled={selectedClips.length === 0 || isBusy}
+                title="Rendert das Highlight-Video separat in voller 1080p-Qualität direkt in deinen Export-Ordner"
+                className="h-9 px-3.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 text-white font-semibold flex items-center gap-1.5 cursor-pointer"
+              >
+                {isExportingHighlight ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>
+                      Export… {renderProgress ? `${renderProgress.percent}%` : ''}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <Download className="w-4 h-4" />
+                    <span>Separat exportieren (1080p)</span>
                   </>
                 )}
               </button>

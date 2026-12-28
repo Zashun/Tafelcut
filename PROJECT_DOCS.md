@@ -218,6 +218,9 @@ python main.py --mode find-highlights --project-json <in.json> --output-json <ou
     - **Interaktive 8-Schritte-Click-Tour (`SpotlightTour.tsx`):** Geführtes Spotlight-Tutorial beim Erststart und jederzeit über `? Tour` in der Top-Bar.
 25. **Version 0.9.1 – Bugfix Highlight-Vorschau bei Multi-Spur-Aufnahmen mit Proxy (`exporter.rs`):**
     - `render_highlight_video()` prüft nun per `probe_audio_stream_count()` die tatsächliche Anzahl der Audiospuren in der gewählten Eingabedatei und nutzt bei der 720p-Proxy-Vorschau ausschließlich `0:a:0` (statt die 5 Spuren des Originals auf dem 1-Spur-Proxy anzusprechen, was zu `Stream specifier ':a:1' matches no streams` führte). Bei Multi-Spur-Originalen mit OBS-Summenspur (`is_mix_sum`) wird zudem direkt die Summenspur genutzt, um Doppel-Mixing zu vermeiden.
+26. **Version 0.9.2 – Separater Highlight-Export im Highlights-Tab & Cut-Auswahl im Inspektor abwählen (`exporter.rs`, `lib.rs`, `tauriBridge.ts`, `HighlightsModal.tsx`, `InspectorPanel.tsx`, `App.tsx`):**
+    - **Separater Highlight-Export (`export_highlight_standalone` & `save_highlight_preview_to_export`):** Im Highlights-Fenster kann das Highlight-Video jetzt direkt separat in voller 1080p-Qualität (`Separat exportieren (1080p)`) in den Projekt-Export-Ordner gerendert werden – oder die bereits gerenderte Vorschau per 1 Klick (`Vorschau übernehmen`) ohne Neurendering direkt in den Export-Ordner kopiert werden.
+    - **Inspektor-Auswahl abwählen:** Oben in den Schnitt-/RedZone-/Folgen-Details gibt es jetzt die Leiste **„← Alle Schnitte“ / „Abwählen (Esc)“** sowie den globalen `Esc`-Shortcut, um sofort zur kompletten Cut-Übersicht zurückzukehren.
 
 ---
 

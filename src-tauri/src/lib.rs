@@ -186,6 +186,8 @@ pub fn run() {
             exporter::cancel_export,
             exporter::export_nle_project,
             exporter::render_highlight_preview,
+            exporter::export_highlight_standalone,
+            exporter::save_highlight_preview_to_export,
             exporter::cancel_highlight_preview,
             exporter::open_highlight_preview_window,
             exporter::get_highlight_preview_state,

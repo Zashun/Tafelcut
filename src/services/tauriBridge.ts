@@ -541,6 +541,28 @@ export async function cancelHighlightPreview(): Promise<void> {
   await invoke('cancel_highlight_preview');
 }
 
+export async function exportHighlightStandalone(
+  project: ProjectState,
+  format: 'landscape' | 'vertical'
+): Promise<string> {
+  if (!isTauriRuntime()) {
+    throw new Error('Highlight-Export benötigt die Desktop-App.');
+  }
+  const { invoke } = await import('@tauri-apps/api/core');
+  return invoke<string>('export_highlight_standalone', { project, format });
+}
+
+export async function saveHighlightPreviewToExport(
+  project: ProjectState,
+  format: 'landscape' | 'vertical'
+): Promise<string> {
+  if (!isTauriRuntime()) {
+    throw new Error('Speichern benötigt die Desktop-App.');
+  }
+  const { invoke } = await import('@tauri-apps/api/core');
+  return invoke<string>('save_highlight_preview_to_export', { project, format });
+}
+
 export async function listenHighlightPreviewProgress(
   handler: (ev: HighlightPreviewProgressEvent) => void
 ): Promise<() => void> {

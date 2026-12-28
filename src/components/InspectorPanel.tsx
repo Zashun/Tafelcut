@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeft,
   CheckCircle2,
   Eye,
   Film,
@@ -14,6 +15,7 @@ import {
   Sliders,
   Trash2,
   Volume2,
+  X,
   XCircle,
 } from 'lucide-react';
 import type {
@@ -145,31 +147,57 @@ export function InspectorPanel({
       {/* Tab Body */}
       <div className="flex-1 overflow-y-auto p-3 space-y-3 text-xs">
         {activeTab === 'details' ? (
-          selectedCut ? (
-            <CutDetailsView
-              cut={selectedCut}
-              fps={project.fps}
-              isProtected={protectedCutIds.has(selectedCut.id)}
-              isFullyProtected={fullyProtectedCutIds.has(selectedCut.id)}
-              onSeek={onSeek}
-              onUpdateCut={onUpdateCut}
-              onDeleteCut={onDeleteCut}
-              onProtect={() => onProtectCutWithRedZone(selectedCut)}
-            />
-          ) : selectedRedZone ? (
-            <RedZoneDetailsView
-              redZone={selectedRedZone}
-              onSeek={onSeek}
-              onUpdate={onUpdateRedZone}
-              onDelete={onDeleteRedZone}
-            />
-          ) : selectedEpisode ? (
-            <EpisodeSplitDetailsView
-              split={selectedEpisode}
-              onSeek={onSeek}
-              onUpdate={onUpdateEpisodeSplit}
-              onDelete={onDeleteEpisodeSplit}
-            />
+          selectedCut || selectedRedZone || selectedEpisode ? (
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#272e3f]">
+                <button
+                  type="button"
+                  onClick={() => onSelectEntity(null)}
+                  className="h-6 px-2 rounded bg-[#1a1f2b] hover:bg-[#252b3b] border border-[#2c3448] text-[11px] text-slate-200 flex items-center gap-1.5 cursor-pointer"
+                  title="Auswahl aufheben und wieder alle Schnitte in der Übersicht anzeigen"
+                >
+                  <ArrowLeft className="w-3 h-3 text-sky-400" />
+                  <span>Alle Schnitte ({project.cuts.length})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSelectEntity(null)}
+                  className="h-6 px-2 rounded hover:bg-[#252b3b] text-[10px] text-slate-400 hover:text-slate-200 flex items-center gap-1 cursor-pointer"
+                  title="Auswahl aufheben (Esc)"
+                >
+                  <X className="w-3 h-3" />
+                  <span>Abwählen (Esc)</span>
+                </button>
+              </div>
+              {selectedCut ? (
+                <CutDetailsView
+                  cut={selectedCut}
+                  fps={project.fps}
+                  isProtected={protectedCutIds.has(selectedCut.id)}
+                  isFullyProtected={fullyProtectedCutIds.has(selectedCut.id)}
+                  onSeek={onSeek}
+                  onUpdateCut={onUpdateCut}
+                  onDeleteCut={onDeleteCut}
+                  onProtect={() => onProtectCutWithRedZone(selectedCut)}
+                />
+              ) : selectedRedZone ? (
+                <RedZoneDetailsView
+                  redZone={selectedRedZone}
+                  onSeek={onSeek}
+                  onUpdate={onUpdateRedZone}
+                  onDelete={onDeleteRedZone}
+                />
+              ) : (
+                selectedEpisode && (
+                  <EpisodeSplitDetailsView
+                    split={selectedEpisode}
+                    onSeek={onSeek}
+                    onUpdate={onUpdateEpisodeSplit}
+                    onDelete={onDeleteEpisodeSplit}
+                  />
+                )
+              )}
+            </div>
           ) : (
             <div className="space-y-3">
               <div className="p-3 rounded-lg bg-[#1a1f2b] border border-[#272e3f] text-slate-300">
@@ -183,7 +211,7 @@ export function InspectorPanel({
                 <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                   Schnellübersicht Schnitte ({project.cuts.length})
                 </div>
-                <div className="space-y-1 max-h-64 overflow-y-auto pr-1">
+                <div className="space-y-1 max-h-[420px] overflow-y-auto pr-1">
                   {project.cuts.map((c) => (
                     <button
                       key={c.id}

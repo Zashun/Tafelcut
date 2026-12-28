@@ -988,6 +988,12 @@ export function App() {
           setMarkOutSec(store.playheadSec);
           store.showToast('Mark-Out gesetzt (drücke Entf zum Ausschneiden)');
           break;
+        case 'escape':
+          if (store.selectedEntity !== null) {
+            e.preventDefault();
+            store.setSelectedEntity(null);
+          }
+          break;
         case 'delete':
         case 'backspace':
           e.preventDefault();

@@ -1837,6 +1837,90 @@ pub async fn render_highlight_preview(
 }
 
 #[tauri::command]
+pub async fn export_highlight_standalone(
+    app: AppHandle,
+    state: State<'_, WorkerProcessState>,
+    project: ProjectState,
+    format: String,
+) -> Result<String, String> {
+    HIGHLIGHT_CANCELLED.store(false, Ordering::SeqCst);
+    let cache = project_cache_dir(&project.id)?;
+    let is_vert = format.eq_ignore_ascii_case("vertical");
+    let fmt_clean = if is_vert { "vertical" } else { "landscape" };
+    let out_dir = PathBuf::from(&project.export_config.output_dir);
+    fs::create_dir_all(&out_dir)
+        .map_err(|e| format!("Export-Ordner konnte nicht erstellt werden: {e}"))?;
+
+    let safe_name = sanitize_name(&project.name);
+    let suffix = if is_vert { "9x16" } else { "16x9" };
+    let out_path = out_dir.join(format!("{safe_name}_Highlight_{suffix}.mp4"));
+
+    let mut clips: Vec<HighlightClip> = project
+        .highlights
+        .iter()
+        .filter(|h| h.selected && h.end > h.start + 0.5)
+        .cloned()
+        .collect();
+    clips.sort_by(|a, b| a.start.total_cmp(&b.start));
+
+    if clips.is_empty() {
+        return Err("Bitte wähle zuerst mindestens einen Highlight-Clip aus.".to_string());
+    }
+
+    let out_clone = out_path.clone();
+    let fmt_owned = fmt_clean.to_string();
+    let active_pid_arc = state.active_highlight_pid.clone();
+    let app_clone = app.clone();
+    tokio::task::spawn_blocking(move || -> Result<String, String> {
+        let _sleep_guard = crate::SleepInhibitor::acquire();
+        render_highlight_video(
+            &project,
+            &clips,
+            &project.highlight_config,
+            &fmt_owned,
+            &out_clone,
+            &cache,
+            false,
+            Some(&project.export_config),
+            Some(&active_pid_arc),
+            Some(&app_clone),
+        )?;
+        Ok(out_clone.to_string_lossy().to_string())
+    })
+    .await
+    .map_err(|e| format!("Interner Highlight-Export-Fehler: {e}"))?
+}
+
+#[tauri::command]
+pub fn save_highlight_preview_to_export(
+    project: ProjectState,
+    format: String,
+) -> Result<String, String> {
+    let cache = project_cache_dir(&project.id)?;
+    let is_vert = format.eq_ignore_ascii_case("vertical");
+    let fmt_clean = if is_vert { "vertical" } else { "landscape" };
+    let preview_path = cache.join(format!("highlight_preview_{fmt_clean}.mp4"));
+    if !preview_path.exists() {
+        return Err(
+            "Keine gerenderte Vorschau für dieses Format gefunden. Bitte zuerst „Vorschau anschauen“ klicken."
+                .to_string(),
+        );
+    }
+
+    let out_dir = PathBuf::from(&project.export_config.output_dir);
+    fs::create_dir_all(&out_dir)
+        .map_err(|e| format!("Export-Ordner konnte nicht erstellt werden: {e}"))?;
+
+    let safe_name = sanitize_name(&project.name);
+    let suffix = if is_vert { "9x16" } else { "16x9" };
+    let target_path = out_dir.join(format!("{safe_name}_Highlight_{suffix}_Vorschau.mp4"));
+    fs::copy(&preview_path, &target_path)
+        .map_err(|e| format!("Vorschau konnte nicht in Export-Ordner kopiert werden: {e}"))?;
+
+    Ok(target_path.to_string_lossy().to_string())
+}
+
+#[tauri::command]
 pub fn cancel_highlight_preview(state: State<'_, WorkerProcessState>) -> Result<(), String> {
     HIGHLIGHT_CANCELLED.store(true, Ordering::SeqCst);
     let mut guard = state.active_highlight_pid.lock().unwrap();
