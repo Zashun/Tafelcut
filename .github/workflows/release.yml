@@ -1,10 +1,12 @@
-name: Release Tafelcut (Windows Installer + Auto-Update)
+name: Release Tafelcut (Cloud-Backup – Manuell)
 
 on:
-  push:
-    tags:
-      - 'v*'
   workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Optionaler Tag oder Branch (Standard: main)'
+        required: false
+        default: 'main'
 
 permissions:
   contents: write
