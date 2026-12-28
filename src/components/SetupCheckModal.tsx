@@ -36,6 +36,12 @@ interface SetupCheckModalProps {
   autoBackgroundProxyForMp4: boolean;
   cacheStats: CacheStats | null;
   cleaningCache: boolean;
+  appVersion: string;
+  checkingUpdate: boolean;
+  updateCheckMessage: string | null;
+  availableUpdateVersion: string | null;
+  onCheckForUpdate: () => void;
+  onInstallUpdate: () => void;
   onCleanupCache: (olderThanDays: number, removeAllInactive: boolean) => void;
   onToggleAutoProxyForMp4: (enabled: boolean) => void;
   onRefresh: () => void;
@@ -58,6 +64,12 @@ export function SetupCheckModal({
   autoBackgroundProxyForMp4,
   cacheStats,
   cleaningCache,
+  appVersion,
+  checkingUpdate,
+  updateCheckMessage,
+  availableUpdateVersion,
+  onCheckForUpdate,
+  onInstallUpdate,
   onCleanupCache,
   onToggleAutoProxyForMp4,
   onRefresh,
@@ -251,6 +263,62 @@ export function SetupCheckModal({
               <MiniCheck label="Analyse-Helfer" ok={!needsPythonSetup} />
               <MiniCheck label="KI-Modell" ok={!needsOllamaDownload} />
             </div>
+          </div>
+
+          {/* App Updates Card */}
+          <div className="p-4 rounded-lg bg-[#1a1f2b] border border-[#272e3f] space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="space-y-0.5">
+                <div className="font-semibold text-slate-100 flex items-center gap-2">
+                  <Download className="w-4 h-4 text-sky-400" />
+                  <span>App-Updates</span>
+                  <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#0d0f14] border border-[#2c3448] text-slate-300">
+                    v{appVersion}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-400">
+                  Tafelcut prüft beim Start und alle 5 Minuten automatisch auf neue Versionen.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                {availableUpdateVersion && (
+                  <button
+                    type="button"
+                    onClick={onInstallUpdate}
+                    className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>v{availableUpdateVersion} installieren</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={onCheckForUpdate}
+                  disabled={checkingUpdate}
+                  className="h-8 px-3 rounded-lg bg-[#0d0f14] hover:bg-[#252b3b] disabled:opacity-50 border border-[#2c3448] text-slate-200 flex items-center gap-1.5 cursor-pointer"
+                >
+                  {checkingUpdate ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-400" />
+                  ) : (
+                    <RefreshCw className="w-3.5 h-3.5 text-sky-400" />
+                  )}
+                  <span>{checkingUpdate ? 'Prüfe…' : 'Nach Updates suchen'}</span>
+                </button>
+              </div>
+            </div>
+            {updateCheckMessage && (
+              <div
+                className={`text-[11px] px-2.5 py-1.5 rounded border ${
+                  availableUpdateVersion
+                    ? 'bg-emerald-500/12 border-emerald-500/35 text-emerald-200'
+                    : updateCheckMessage.toLowerCase().includes('fehler')
+                      ? 'bg-rose-500/12 border-rose-500/35 text-rose-200'
+                      : 'bg-[#0d0f14] border-[#272e3f] text-slate-300'
+                }`}
+              >
+                {updateCheckMessage}
+              </div>
+            )}
           </div>
 
           {/* Model Profile Choice */}

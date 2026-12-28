@@ -221,6 +221,10 @@ python main.py --mode find-highlights --project-json <in.json> --output-json <ou
 26. **Version 0.9.2 – Separater Highlight-Export im Highlights-Tab & Cut-Auswahl im Inspektor abwählen (`exporter.rs`, `lib.rs`, `tauriBridge.ts`, `HighlightsModal.tsx`, `InspectorPanel.tsx`, `App.tsx`):**
     - **Separater Highlight-Export (`export_highlight_standalone` & `save_highlight_preview_to_export`):** Im Highlights-Fenster kann das Highlight-Video jetzt direkt separat in voller 1080p-Qualität (`Separat exportieren (1080p)`) in den Projekt-Export-Ordner gerendert werden – oder die bereits gerenderte Vorschau per 1 Klick (`Vorschau übernehmen`) ohne Neurendering direkt in den Export-Ordner kopiert werden.
     - **Inspektor-Auswahl abwählen:** Oben in den Schnitt-/RedZone-/Folgen-Details gibt es jetzt die Leiste **„← Alle Schnitte“ / „Abwählen (Esc)“** sowie den globalen `Esc`-Shortcut, um sofort zur kompletten Cut-Übersicht zurückzukehren.
+27. **Version 0.9.3 – Auto-Updater-Fixes (BOM-freie `latest.json`, 5-Min.- & Fokus-Check) + „Nach Updates suchen“-Button im System-Tab (`SetupCheckModal.tsx`, `updater.ts`, `App.tsx`, `release-local.ps1`):**
+    - `release-local.ps1` schreibt `latest.json` nun strikt als UTF-8 **ohne BOM** (PowerShell 5.1 `Set-Content -Encoding UTF8` hatte ein BOM geschrieben, das `serde_json` im Tauri-Updater blockiert).
+    - Hintergrund-Update-Prüfung auf alle **5 Minuten** sowie bei **Fenster-Fokus** (ab 2 Min. Abstand) verkürzt, damit Updates auch bei länger geöffnetem Tafelcut sofort auftauchen.
+    - Neuer **„Nach Updates suchen“**-Button (inkl. direktem Installieren-Button & Statusanzeige) direkt im System-Modal (`SetupCheckModal.tsx`).
 
 ---
 

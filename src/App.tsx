@@ -14,6 +14,7 @@ import { UpdateNotification } from './components/UpdateNotification';
 import { VideoPreview } from './components/VideoPreview';
 import {
   checkForAppUpdate,
+  checkForAppUpdateDetailed,
   relaunchApp,
   type PendingAppUpdate,
   type UpdateDownloadProgress,
@@ -101,10 +102,13 @@ export function App() {
   const [closingApp, setClosingApp] = useState(false);
   const [pendingUpdate, setPendingUpdate] = useState<PendingAppUpdate | null>(null);
   const [updateBannerVisible, setUpdateBannerVisible] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateCheckMessage, setUpdateCheckMessage] = useState<string | null>(null);
   const [installingUpdate, setInstallingUpdate] = useState(false);
   const [updateProgress, setUpdateProgress] = useState<UpdateDownloadProgress | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
   const dismissedUpdateVersionRef = useRef<string | null>(null);
+  const lastAutoUpdateCheckRef = useRef<number>(0);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [tourOpen, setTourOpen] = useState(false);
   const [markInSec, setMarkInSec] = useState<number | null>(null);
@@ -168,25 +172,57 @@ export function App() {
     };
   }, []);
 
-  // Silent Auto-Update check on startup (3s) and every 45 minutes while open
+  // Silent Auto-Update check on startup (3s), every 5 minutes while open, and on window focus (throttled 2m)
   useEffect(() => {
     let active = true;
     const runCheck = async () => {
+      lastAutoUpdateCheckRef.current = Date.now();
       const found = await checkForAppUpdate();
       if (!active || !found) return;
       setPendingUpdate(found);
+      setUpdateCheckMessage(`Update v${found.version} ist verfügbar!`);
       if (dismissedUpdateVersionRef.current !== found.version) {
         setUpdateBannerVisible(true);
       }
     };
+    const onFocus = () => {
+      if (Date.now() - lastAutoUpdateCheckRef.current > 2 * 60 * 1000) {
+        void runCheck();
+      }
+    };
     const startTimer = window.setTimeout(() => void runCheck(), 3000);
-    const intervalId = window.setInterval(() => void runCheck(), 45 * 60 * 1000);
+    const intervalId = window.setInterval(() => void runCheck(), 5 * 60 * 1000);
+    window.addEventListener('focus', onFocus);
     return () => {
       active = false;
       window.clearTimeout(startTimer);
       window.clearInterval(intervalId);
+      window.removeEventListener('focus', onFocus);
     };
   }, []);
+
+  const handleManualUpdateCheck = useCallback(async () => {
+    if (checkingUpdate) return;
+    setCheckingUpdate(true);
+    setUpdateCheckMessage('Suche auf GitHub nach einer neuen Version…');
+    try {
+      const res = await checkForAppUpdateDetailed();
+      if (res.error) {
+        setUpdateCheckMessage(`Fehler bei der Update-Prüfung: ${res.error}`);
+      } else if (res.update) {
+        setPendingUpdate(res.update);
+        dismissedUpdateVersionRef.current = null;
+        setUpdateBannerVisible(true);
+        setUpdateCheckMessage(`Neue Version v${res.update.version} verfügbar!`);
+        store.showToast(`Update v${res.update.version} verfügbar!`);
+      } else {
+        setUpdateCheckMessage('Du nutzt bereits die neueste Version von Tafelcut.');
+        store.showToast('Tafelcut ist auf dem neuesten Stand');
+      }
+    } finally {
+      setCheckingUpdate(false);
+    }
+  }, [checkingUpdate, store]);
 
   const handleInstallUpdateNow = async () => {
     if (!pendingUpdate || installingUpdate) return;
@@ -1323,6 +1359,16 @@ export function App() {
         autoBackgroundProxyForMp4={autoProxyForMp4}
         cacheStats={cacheStats}
         cleaningCache={cleaningCache}
+        appVersion="0.9.3"
+        checkingUpdate={checkingUpdate}
+        updateCheckMessage={updateCheckMessage}
+        availableUpdateVersion={pendingUpdate?.version ?? null}
+        onCheckForUpdate={() => void handleManualUpdateCheck()}
+        onInstallUpdate={() => {
+          setSetupOpen(false);
+          setUpdateBannerVisible(true);
+          void handleInstallUpdateNow();
+        }}
         onCleanupCache={(days, all) => void handleCleanupCache(days, all)}
         onToggleAutoProxyForMp4={handleToggleAutoProxyForMp4}
         onRefresh={runSystemCheck}

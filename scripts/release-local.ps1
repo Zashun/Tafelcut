@@ -66,7 +66,9 @@ $latestObj = [ordered]@{
 }
 
 $latestJsonPath = Join-Path $nsisDir "latest.json"
-$latestObj | ConvertTo-Json -Depth 5 | Set-Content -Path $latestJsonPath -Encoding UTF8
+$latestJsonContent = $latestObj | ConvertTo-Json -Depth 5
+# UTF-8 WITHOUT BOM (PowerShell 5.1 Set-Content -Encoding UTF8 writes a BOM that breaks serde_json in tauri-plugin-updater!)
+[System.IO.File]::WriteAllText($latestJsonPath, $latestJsonContent, [System.Text.UTF8Encoding]::new($false))
 
 # 4. GitHub Release direkt hochladen (ohne 8-Minuten-Cloud-Build)
 Write-Host "==> Veroeffentliche Release $tag auf GitHub ($Repo)..." -ForegroundColor Cyan
