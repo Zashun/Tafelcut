@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Flag,
+  Layers,
+  Link2,
   Magnet,
   Maximize2,
   Mic,
@@ -11,6 +13,7 @@ import {
   Trash2,
   Undo2,
   Volume2,
+  X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -25,8 +28,16 @@ import type {
 import {
   CATEGORY_LABELS,
   computeEffectiveCuts,
+  formatDurationHuman,
   formatTimecodeShort,
 } from '../../utils/timelineMath';
+import {
+  buildCompactLayout,
+  clampCutWithoutOverlap,
+  compactToSource,
+  findMergeableCutPairs,
+  sourceToCompact,
+} from '../../utils/rippleTimeline';
 import { TranscriptTrack } from './TranscriptTrack';
 import { WaveformCanvas } from './WaveformCanvas';
 
@@ -40,6 +51,10 @@ interface TimelineContainerProps {
   selectedEntity: SelectedEntity;
   canUndo: boolean;
   canRedo: boolean;
+  markInSec: number | null;
+  markOutSec: number | null;
+  onClearMarkRange: () => void;
+  onCutMarkRange: () => void;
   onPlayheadChange: (sec: number) => void;
   onSetTool: (tool: TimelineTool) => void;
   onSetZoom: (zoom: number) => void;
@@ -51,12 +66,20 @@ interface TimelineContainerProps {
   onAddCut: (start: number, end: number) => void;
   onUpdateCut: (id: string, patch: Partial<CutSegment>, recordHistory?: boolean) => void;
   onSplitCutAt: (cutId: string, timeSec: number) => void;
+  onMergeCuts: (leftId: string, rightId: string) => void;
   onAddRedZone: (start: number, end: number) => void;
   onUpdateRedZone: (id: string, patch: Partial<RedZone>, recordHistory?: boolean) => void;
   onAddEpisodeSplit: (time: number) => void;
   onUpdateEpisodeSplit: (id: string, patch: Partial<EpisodeSplit>, recordHistory?: boolean) => void;
   onDeleteSelected: () => void;
 }
+
+type TrackScale = 'sm' | 'md' | 'lg';
+const WAVE_HEIGHT_BY_SCALE: Record<TrackScale, number> = {
+  sm: 72,
+  md: 112,
+  lg: 156,
+};
 
 type DragState =
   | { kind: 'scrub' }
@@ -70,6 +93,13 @@ type DragState =
       origEnd: number;
     }
   | {
+      kind: 'ripple_cut_left' | 'ripple_cut_right';
+      cutId: string;
+      startX: number;
+      origStart: number;
+      origEnd: number;
+    }
+  | {
       kind: 'rz_move' | 'rz_left' | 'rz_right';
       id: string;
       startX: number;
@@ -78,7 +108,7 @@ type DragState =
     }
   | { kind: 'ep_move'; id: string; startX: number; origTime: number };
 
-const HEADER_WIDTH = 176;
+const HEADER_WIDTH = 168;
 
 export function TimelineContainer({
   project,
@@ -90,6 +120,10 @@ export function TimelineContainer({
   selectedEntity,
   canUndo,
   canRedo,
+  markInSec,
+  markOutSec,
+  onClearMarkRange,
+  onCutMarkRange,
   onPlayheadChange,
   onSetTool,
   onSetZoom,
@@ -101,6 +135,7 @@ export function TimelineContainer({
   onAddCut,
   onUpdateCut,
   onSplitCutAt,
+  onMergeCuts,
   onAddRedZone,
   onUpdateRedZone,
   onAddEpisodeSplit,
@@ -111,16 +146,56 @@ export function TimelineContainer({
   const [scrollLeft, setScrollLeft] = useState(0);
   const [viewportWidth, setViewportWidth] = useState(1000);
   const [dragState, setDragState] = useState<DragState | null>(null);
+  const [viewMode, setViewMode] = useState<'compact' | 'source'>('compact');
+  const [trackScale, setTrackScale] = useState<TrackScale>('md');
+  const [hoverSec, setHoverSec] = useState<number | null>(null);
+  const [razorAnchorSec, setRazorAnchorSec] = useState<number | null>(null);
+  const [hoveredPinId, setHoveredPinId] = useState<string | null>(null);
+
+  const waveHeight = WAVE_HEIGHT_BY_SCALE[trackScale];
 
   const effective = useMemo(
     () => computeEffectiveCuts(project.cuts, project.redZones),
     [project.cuts, project.redZones]
   );
 
+  const compactLayout = useMemo(
+    () => buildCompactLayout(project.durationSec, project.cuts, project.redZones),
+    [project.cuts, project.durationSec, project.redZones]
+  );
+
+  const mergeablePairs = useMemo(
+    () => findMergeableCutPairs(project.cuts, 1.0),
+    [project.cuts]
+  );
+
+  const displayDurationSec =
+    viewMode === 'compact' ? compactLayout.netDurationSec : project.durationSec;
+
   const timelineWidthPx = Math.max(
     viewportWidth,
-    Math.ceil(project.durationSec * zoomPxPerSec) + 120
+    Math.ceil(displayDurationSec * zoomPxPerSec) + 140
   );
+
+  const timeToX = (sourceSec: number): number => {
+    if (viewMode === 'compact') {
+      return sourceToCompact(sourceSec, compactLayout) * zoomPxPerSec;
+    }
+    return sourceSec * zoomPxPerSec;
+  };
+
+  const xToSourceTime = (xPx: number): number => {
+    const t = Math.max(0, xPx / zoomPxPerSec);
+    if (viewMode === 'compact') {
+      return compactToSource(t, compactLayout);
+    }
+    return Math.max(0, Math.min(project.durationSec, t));
+  };
+
+  // Clear razor anchor when switching tools
+  useEffect(() => {
+    if (activeTool !== 'razor') setRazorAnchorSec(null);
+  }, [activeTool]);
 
   // Measure viewport width
   useEffect(() => {
@@ -137,15 +212,15 @@ export function TimelineContainer({
   useEffect(() => {
     const el = scrollContainerRef.current;
     if (!el || dragState) return;
-    const x = playheadSec * zoomPxPerSec;
+    const x = timeToX(playheadSec);
     if (x > el.scrollLeft + el.clientWidth - 40) {
       el.scrollLeft = Math.max(0, x - el.clientWidth * 0.25);
     } else if (x < el.scrollLeft) {
       el.scrollLeft = Math.max(0, x - el.clientWidth * 0.25);
     }
-  }, [playheadSec, zoomPxPerSec, dragState]);
+  }, [playheadSec, zoomPxPerSec, dragState, viewMode]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const snapTime = (sec: number): number => {
+  const snapSourceTime = (sec: number): number => {
     const clamped = Math.max(0, Math.min(project.durationSec, sec));
     if (!snapEnabled) return clamped;
     const thresholdSec = 8 / zoomPxPerSec;
@@ -166,23 +241,23 @@ export function TimelineContainer({
     return best;
   };
 
-  const clientXToTime = (clientX: number): number => {
+  const clientXToSourceTime = (clientX: number): number => {
     const el = scrollContainerRef.current;
     if (!el) return 0;
     const rect = el.getBoundingClientRect();
     const x = clientX - rect.left + el.scrollLeft;
-    return Math.max(0, Math.min(project.durationSec, x / zoomPxPerSec));
+    return xToSourceTime(x);
   };
 
-  // Global mouse move/up for timeline drag interactions
+  // Global mouse move/up for timeline drag interactions (with strict No-Overlap collision guard!)
   useEffect(() => {
     if (!dragState) return;
 
     const handleMove = (e: MouseEvent) => {
       if (dragState.kind === 'scrub') {
-        onPlayheadChange(clientXToTime(e.clientX));
+        onPlayheadChange(clientXToSourceTime(e.clientX));
       } else if (dragState.kind === 'create_cut' || dragState.kind === 'create_redzone') {
-        const cur = snapTime(clientXToTime(e.clientX));
+        const cur = snapSourceTime(clientXToSourceTime(e.clientX));
         setDragState({ ...dragState, currentSec: cur });
       } else if (
         dragState.kind === 'cut_move' ||
@@ -192,18 +267,59 @@ export function TimelineContainer({
         const dxSec = (e.clientX - dragState.startX) / zoomPxPerSec;
         if (dragState.kind === 'cut_move') {
           const dur = dragState.origEnd - dragState.origStart;
-          const ns = Math.max(0, Math.min(project.durationSec - dur, dragState.origStart + dxSec));
-          onUpdateCut(dragState.id, { start: ns, end: ns + dur }, false);
-        } else if (dragState.kind === 'cut_left') {
-          const ns = Math.max(0, Math.min(dragState.origEnd - 0.3, dragState.origStart + dxSec));
-          onUpdateCut(dragState.id, { start: ns }, false);
-        } else {
-          const ne = Math.min(
-            project.durationSec,
-            Math.max(dragState.origStart + 0.3, dragState.origEnd + dxSec)
+          const clamped = clampCutWithoutOverlap(
+            dragState.id,
+            dragState.origStart + dxSec,
+            dragState.origStart + dxSec + dur,
+            project.cuts,
+            project.durationSec
           );
-          onUpdateCut(dragState.id, { end: ne }, false);
+          onUpdateCut(dragState.id, { start: clamped.start, end: clamped.end }, false);
+        } else if (dragState.kind === 'cut_left') {
+          const clamped = clampCutWithoutOverlap(
+            dragState.id,
+            dragState.origStart + dxSec,
+            dragState.origEnd,
+            project.cuts,
+            project.durationSec
+          );
+          onUpdateCut(dragState.id, { start: clamped.start }, false);
+        } else {
+          const clamped = clampCutWithoutOverlap(
+            dragState.id,
+            dragState.origStart,
+            dragState.origEnd + dxSec,
+            project.cuts,
+            project.durationSec
+          );
+          onUpdateCut(dragState.id, { end: clamped.end }, false);
         }
+      } else if (dragState.kind === 'ripple_cut_left') {
+        // Dragging the RIGHT edge of the clip BEFORE the cut:
+        // dragging LEFT (dx < 0) shrinks clip -> extends cut.start earlier!
+        // dragging RIGHT (dx > 0) expands clip -> shortens cut.start later!
+        const dxSec = (e.clientX - dragState.startX) / zoomPxPerSec;
+        const clamped = clampCutWithoutOverlap(
+          dragState.cutId,
+          dragState.origStart + dxSec,
+          dragState.origEnd,
+          project.cuts,
+          project.durationSec
+        );
+        onUpdateCut(dragState.cutId, { start: clamped.start }, false);
+      } else if (dragState.kind === 'ripple_cut_right') {
+        // Dragging the LEFT edge of the clip AFTER the cut:
+        // dragging RIGHT (dx > 0) trims clip start later -> extends cut.end!
+        // dragging LEFT (dx < 0) pulls material back -> shortens cut.end!
+        const dxSec = (e.clientX - dragState.startX) / zoomPxPerSec;
+        const clamped = clampCutWithoutOverlap(
+          dragState.cutId,
+          dragState.origStart,
+          dragState.origEnd + dxSec,
+          project.cuts,
+          project.durationSec
+        );
+        onUpdateCut(dragState.cutId, { end: clamped.end }, false);
       } else if (
         dragState.kind === 'rz_move' ||
         dragState.kind === 'rz_left' ||
@@ -226,24 +342,43 @@ export function TimelineContainer({
         }
       } else if (dragState.kind === 'ep_move') {
         const dxSec = (e.clientX - dragState.startX) / zoomPxPerSec;
-        const nextT = Math.max(5, Math.min(project.durationSec - 5, dragState.origTime + dxSec));
-        onUpdateEpisodeSplit(dragState.id, { time: nextT }, false);
+        const nt = Math.max(10, Math.min(project.durationSec - 10, dragState.origTime + dxSec));
+        onUpdateEpisodeSplit(dragState.id, { time: Number(nt.toFixed(1)) }, false);
       }
     };
 
     const handleUp = () => {
       if (dragState.kind === 'create_cut') {
-        const s = Math.min(dragState.anchorSec, dragState.currentSec);
-        const e = Math.max(dragState.anchorSec, dragState.currentSec);
-        if (e - s >= 0.4) {
-          onAddCut(s, e);
+        if (Math.abs(dragState.currentSec - dragState.anchorSec) >= 0.4) {
+          onAddCut(dragState.anchorSec, dragState.currentSec);
         }
       } else if (dragState.kind === 'create_redzone') {
-        const s = Math.min(dragState.anchorSec, dragState.currentSec);
-        const e = Math.max(dragState.anchorSec, dragState.currentSec);
-        if (e - s >= 0.6) {
-          onAddRedZone(s, e);
+        if (Math.abs(dragState.currentSec - dragState.anchorSec) >= 0.5) {
+          onAddRedZone(dragState.anchorSec, dragState.currentSec);
         }
+      } else if (
+        dragState.kind === 'cut_move' ||
+        dragState.kind === 'cut_left' ||
+        dragState.kind === 'cut_right'
+      ) {
+        const cur = project.cuts.find((c) => c.id === dragState.id);
+        if (cur) onUpdateCut(cur.id, { start: cur.start, end: cur.end }, true);
+      } else if (
+        dragState.kind === 'ripple_cut_left' ||
+        dragState.kind === 'ripple_cut_right'
+      ) {
+        const cur = project.cuts.find((c) => c.id === dragState.cutId);
+        if (cur) onUpdateCut(cur.id, { start: cur.start, end: cur.end }, true);
+      } else if (
+        dragState.kind === 'rz_move' ||
+        dragState.kind === 'rz_left' ||
+        dragState.kind === 'rz_right'
+      ) {
+        const cur = project.redZones.find((r) => r.id === dragState.id);
+        if (cur) onUpdateRedZone(cur.id, { start: cur.start, end: cur.end }, true);
+      } else if (dragState.kind === 'ep_move') {
+        const cur = project.episodeSplits.find((ep) => ep.id === dragState.id);
+        if (cur) onUpdateEpisodeSplit(cur.id, { time: cur.time }, true);
       }
       setDragState(null);
     };
@@ -254,127 +389,239 @@ export function TimelineContainer({
       window.removeEventListener('mousemove', handleMove);
       window.removeEventListener('mouseup', handleUp);
     };
-  });
+  }, [
+    dragState,
+    onAddCut,
+    onAddRedZone,
+    onPlayheadChange,
+    onUpdateCut,
+    onUpdateEpisodeSplit,
+    onUpdateRedZone,
+    project.cuts,
+    project.durationSec,
+    project.episodeSplits,
+    project.redZones,
+    zoomPxPerSec,
+  ]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Wheel zoom (Ctrl+Wheel or Alt+Wheel or plain Wheel over timeline)
+  // Mouse wheel: Ctrl+Wheel or Shift+Wheel zooms, plain wheel scrolls horizontally
   const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
     const el = scrollContainerRef.current;
     if (!el) return;
-    if (e.shiftKey) {
-      el.scrollLeft += e.deltaY;
-      return;
+    if (e.ctrlKey || e.metaKey || e.altKey) {
+      e.preventDefault();
+      const factor = e.deltaY < 0 ? 1.25 : 0.8;
+      const nextZoom = Math.max(0.15, Math.min(45, zoomPxPerSec * factor));
+      const rect = el.getBoundingClientRect();
+      const mouseX = e.clientX - rect.left;
+      const timeAtMouse = (el.scrollLeft + mouseX) / zoomPxPerSec;
+      onSetZoom(nextZoom);
+      requestAnimationFrame(() => {
+        el.scrollLeft = Math.max(0, timeAtMouse * nextZoom - mouseX);
+      });
+    } else {
+      el.scrollLeft += e.deltaY !== 0 ? e.deltaY : e.deltaX;
     }
-    e.preventDefault();
-    const rect = el.getBoundingClientRect();
-    const cursorX = e.clientX - rect.left;
-    const timeAtCursor = (el.scrollLeft + cursorX) / zoomPxPerSec;
-
-    const factor = e.deltaY < 0 ? 1.22 : 1 / 1.22;
-    const nextZoom = Math.max(0.12, Math.min(40, zoomPxPerSec * factor));
-    onSetZoom(nextZoom);
-
-    requestAnimationFrame(() => {
-      if (scrollContainerRef.current) {
-        scrollContainerRef.current.scrollLeft = Math.max(0, timeAtCursor * nextZoom - cursorX);
-      }
-    });
   };
 
-  // Ruler ticks calculation
+  // Time ruler tick intervals
   const rulerTicks = useMemo(() => {
-    const targetPx = 110;
-    const rawStepSec = targetPx / zoomPxPerSec;
+    const minPxBetweenTicks = 84;
+    const rawStepSec = minPxBetweenTicks / zoomPxPerSec;
     const niceSteps = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800];
-    const step = niceSteps.find((s) => s >= rawStepSec) ?? 1800;
-    const startSec = Math.max(0, Math.floor(scrollLeft / zoomPxPerSec / step) * step);
-    const endSec = Math.min(
-      project.durationSec,
-      Math.ceil((scrollLeft + viewportWidth) / zoomPxPerSec / step) * step + step
+    const stepSec = niceSteps.find((s) => s >= rawStepSec) ?? 1800;
+
+    const firstVisibleSec = Math.max(0, Math.floor(scrollLeft / zoomPxPerSec / stepSec) * stepSec);
+    const lastVisibleSec = Math.min(
+      displayDurationSec,
+      Math.ceil((scrollLeft + viewportWidth) / zoomPxPerSec) + stepSec
     );
+
     const ticks: number[] = [];
-    for (let t = startSec; t <= endSec; t += step) {
+    for (let t = firstVisibleSec; t <= lastVisibleSec; t += stepSec) {
       ticks.push(t);
     }
-    return { step, ticks };
-  }, [project.durationSec, scrollLeft, viewportWidth, zoomPxPerSec]);
+    return ticks;
+  }, [displayDurationSec, scrollLeft, viewportWidth, zoomPxPerSec]);
 
-  const zoomToFit = () => {
-    if (project.durationSec <= 0) return;
-    const fit = Math.max(0.12, (viewportWidth - 40) / project.durationSec);
-    onSetZoom(fit);
-    if (scrollContainerRef.current) scrollContainerRef.current.scrollLeft = 0;
-  };
-
-  const handleTrackMouseDown = (e: React.MouseEvent<HTMLDivElement>, track: 'redzone' | 'cuts') => {
-    if (e.button !== 0) return;
-    const t = snapTime(clientXToTime(e.clientX));
-    if (activeTool === 'redzone' || (track === 'redzone' && activeTool === 'select' && e.shiftKey)) {
-      setDragState({ kind: 'create_redzone', anchorSec: t, currentSec: t });
-      return;
-    }
-    if (activeTool === 'razor') {
-      const hitCut = project.cuts.find((c) => t > c.start + 0.3 && t < c.end - 0.3);
-      if (hitCut && !e.shiftKey) {
-        onSplitCutAt(hitCut.id, t);
-      } else {
-        setDragState({ kind: 'create_cut', anchorSec: t, currentSec: t });
-      }
-      return;
-    }
+  const handleTrackCanvasClick = (
+    e: React.MouseEvent,
+    trackKind: 'redzone' | 'cuts' | 'audio'
+  ) => {
+    const t = snapSourceTime(clientXToSourceTime(e.clientX));
     if (activeTool === 'episode') {
       onAddEpisodeSplit(t);
+      return;
+    }
+    if (activeTool === 'redzone' || trackKind === 'redzone') {
+      if (activeTool === 'redzone') {
+        setDragState({ kind: 'create_redzone', anchorSec: t, currentSec: t });
+        return;
+      }
+    }
+    if (activeTool === 'razor') {
+      // Precise 2-click cut in compact/audio mode (or split existing cut in source mode)
+      if (viewMode === 'source') {
+        const hitCut = project.cuts.find((c) => t > c.start + 0.3 && t < c.end - 0.3);
+        if (hitCut) {
+          onSplitCutAt(hitCut.id, t);
+          return;
+        }
+      }
+      if (razorAnchorSec === null) {
+        setRazorAnchorSec(t);
+      } else {
+        if (Math.abs(t - razorAnchorSec) >= 0.4) {
+          onAddCut(razorAnchorSec, t);
+        }
+        setRazorAnchorSec(null);
+      }
       return;
     }
     onPlayheadChange(t);
   };
 
-  const playheadX = playheadSec * zoomPxPerSec;
+  const activePeaks =
+    audioSourceMode === 'vocals' && project.waveform.isolatedVocalsPeaks.length > 0
+      ? project.waveform.isolatedVocalsPeaks
+      : project.waveform.originalPeaks;
+
+  const playheadX = timeToX(playheadSec);
+  const hoverX = hoverSec !== null ? timeToX(hoverSec) : null;
 
   return (
-    <section className="h-full flex flex-col bg-[#11141c] select-none min-h-0">
+    <section
+      data-tour="timeline"
+      className="flex flex-col h-full bg-[#11141c] border-t border-[#272e3f] select-none overflow-hidden"
+    >
       {/* Timeline Toolbar */}
-      <div className="h-9 px-3 bg-[#13161e] border-b border-[#272e3f] flex items-center justify-between gap-2 shrink-0">
-        <div className="flex items-center gap-1">
+      <div className="h-10 shrink-0 bg-[#151923] border-b border-[#272e3f] px-3 flex items-center justify-between gap-2 text-xs overflow-x-auto">
+        <div className="flex items-center gap-1.5 shrink-0">
+          {/* View Mode Switcher: CapCut Compact vs Full Source */}
+          <div
+            data-tour="timeline-view-mode"
+            className="flex items-center bg-[#0d0f14] border border-[#2c3448] rounded-md p-0.5 mr-1"
+          >
+            <button
+              type="button"
+              onClick={() => setViewMode('compact')}
+              title="CapCut-Ansicht: Geschnittene Stellen ziehen sich zusammen, nur rote Schnitt-Pins bleiben"
+              className={`h-6 px-2 rounded text-[11px] font-medium flex items-center gap-1 transition-colors cursor-pointer ${
+                viewMode === 'compact'
+                  ? 'bg-sky-600 text-white shadow-sm'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Layers className="w-3 h-3" />
+              <span>Kompakt</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('source')}
+              title="Vollansicht: Zeigt alle Schnitte im ungekürzten Original-Zeitstrahl"
+              className={`h-6 px-2 rounded text-[11px] font-medium transition-colors cursor-pointer ${
+                viewMode === 'source'
+                  ? 'bg-sky-600 text-white shadow-sm'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <span>Vollansicht</span>
+            </button>
+          </div>
+
+          {/* Tools */}
           {[
-            { id: 'select' as const, label: 'Auswahl (V)', icon: MousePointer },
-            { id: 'razor' as const, label: 'Rasierklinge / Schnitt (B / C)', icon: Scissors },
-            { id: 'redzone' as const, label: 'Red Zone aufziehen (R)', icon: Shield },
-            { id: 'episode' as const, label: 'Folgen-Trennlinie (E)', icon: Flag },
-          ].map((tool) => {
-            const Icon = tool.icon;
-            const active = activeTool === tool.id;
+            { id: 'select' as const, label: 'Auswahl', key: 'V', Icon: MousePointer },
+            { id: 'razor' as const, label: 'Schneiden', key: 'B', Icon: Scissors },
+            { id: 'redzone' as const, label: 'Red Zone', key: 'R', Icon: Shield },
+            { id: 'episode' as const, label: 'Folge', key: 'E', Icon: Flag },
+          ].map(({ id, label, key, Icon }) => {
+            const active = activeTool === id;
             return (
               <button
-                key={tool.id}
+                key={id}
                 type="button"
-                onClick={() => onSetTool(tool.id)}
-                title={tool.label}
-                className={`h-7 px-2 rounded text-[11px] flex items-center gap-1.5 border transition-colors cursor-pointer ${
+                onClick={() => onSetTool(id)}
+                title={`${label} (${key})`}
+                className={`h-7 px-2 rounded flex items-center gap-1 border text-[11px] transition-colors cursor-pointer ${
                   active
-                    ? tool.id === 'redzone'
-                      ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
-                      : tool.id === 'razor'
-                        ? 'bg-orange-500/20 text-orange-300 border-orange-500/40'
-                        : tool.id === 'episode'
-                          ? 'bg-purple-500/20 text-purple-300 border-purple-500/40'
-                          : 'bg-sky-500/20 text-sky-300 border-sky-500/40'
-                    : 'bg-[#1a1f2b] text-slate-300 border-[#272e3f] hover:bg-[#252b3b]'
+                    ? id === 'redzone'
+                      ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                      : id === 'episode'
+                        ? 'bg-purple-500/20 border-purple-400 text-purple-200'
+                        : id === 'razor'
+                          ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                          : 'bg-sky-500/20 border-sky-400 text-sky-200'
+                    : 'bg-[#1a1f2b] border-[#2c3448] text-slate-300 hover:bg-[#252b3b]'
                 }`}
               >
                 <Icon className="w-3.5 h-3.5" />
-                <span className="hidden md:inline">{tool.label.split(' ')[0]}</span>
+                <span className="hidden lg:inline">{label}</span>
+                <kbd className="text-[9px] opacity-65 font-mono">{key}</kbd>
               </button>
             );
           })}
 
-          <div className="h-4 w-px bg-[#272e3f] mx-1" />
+          {razorAnchorSec !== null && (
+            <span className="ml-1 px-2 py-0.5 rounded bg-amber-500/20 border border-amber-400/50 text-amber-200 text-[10px] font-mono flex items-center gap-1">
+              Start {formatTimecodeShort(razorAnchorSec)} → 2. Klick schneidet
+              <button
+                type="button"
+                onClick={() => setRazorAnchorSec(null)}
+                className="hover:text-white cursor-pointer"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            </span>
+          )}
+
+          {(markInSec !== null || markOutSec !== null) && (
+            <div className="ml-1 flex items-center gap-1 px-2 py-0.5 rounded bg-orange-500/20 border border-orange-400/50 text-[10px] text-orange-100 font-mono">
+              <span>
+                In {markInSec !== null ? formatTimecodeShort(markInSec) : '–'} · Out{' '}
+                {markOutSec !== null ? formatTimecodeShort(markOutSec) : '–'}
+              </span>
+              {markInSec !== null && markOutSec !== null && Math.abs(markOutSec - markInSec) >= 0.3 && (
+                <button
+                  type="button"
+                  onClick={onCutMarkRange}
+                  className="ml-1 px-1.5 py-0.2 rounded bg-orange-500 hover:bg-orange-400 text-slate-950 font-semibold cursor-pointer"
+                >
+                  Ausschneiden
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onClearMarkRange}
+                title="In/Out-Markierung löschen"
+                className="hover:text-white cursor-pointer"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            </div>
+          )}
+
+          <div className="h-4 w-px bg-[#272e3f] mx-0.5" />
+
+          <button
+            type="button"
+            onClick={onToggleSnap}
+            title="Magnetisches Einrasten"
+            className={`h-7 px-2 rounded border flex items-center gap-1 text-[11px] cursor-pointer ${
+              snapEnabled
+                ? 'bg-sky-500/15 border-sky-500/40 text-sky-300'
+                : 'bg-[#1a1f2b] border-[#2c3448] text-slate-400'
+            }`}
+          >
+            <Magnet className="w-3.5 h-3.5" />
+          </button>
 
           <button
             type="button"
             onClick={onUndo}
             disabled={!canUndo}
             title="Rückgängig (Strg+Z)"
-            className="h-7 px-2 rounded bg-[#1a1f2b] hover:bg-[#252b3b] disabled:opacity-35 text-slate-200 border border-[#272e3f] cursor-pointer"
+            className="h-7 w-7 rounded bg-[#1a1f2b] hover:bg-[#252b3b] disabled:opacity-35 border border-[#2c3448] flex items-center justify-center text-slate-200 cursor-pointer"
           >
             <Undo2 className="w-3.5 h-3.5" />
           </button>
@@ -383,120 +630,133 @@ export function TimelineContainer({
             onClick={onRedo}
             disabled={!canRedo}
             title="Wiederherstellen (Strg+Y)"
-            className="h-7 px-2 rounded bg-[#1a1f2b] hover:bg-[#252b3b] disabled:opacity-35 text-slate-200 border border-[#272e3f] cursor-pointer"
+            className="h-7 w-7 rounded bg-[#1a1f2b] hover:bg-[#252b3b] disabled:opacity-35 border border-[#2c3448] flex items-center justify-center text-slate-200 cursor-pointer"
           >
             <Redo2 className="w-3.5 h-3.5" />
           </button>
-
           <button
             type="button"
-            onClick={onToggleSnap}
-            title="Magnetisches Einrasten (Snapping)"
-            className={`h-7 px-2 rounded border text-[11px] flex items-center gap-1 cursor-pointer ${
-              snapEnabled
-                ? 'bg-sky-500/15 text-sky-300 border-sky-500/40'
-                : 'bg-[#1a1f2b] text-slate-400 border-[#272e3f]'
-            }`}
+            onClick={onDeleteSelected}
+            disabled={!selectedEntity}
+            title="Auswahl löschen (Entf)"
+            className="h-7 w-7 rounded bg-[#1a1f2b] hover:bg-rose-500/20 disabled:opacity-35 border border-[#2c3448] flex items-center justify-center text-rose-300 cursor-pointer"
           >
-            <Magnet className="w-3.5 h-3.5" />
+            <Trash2 className="w-3.5 h-3.5" />
           </button>
-
-          {selectedEntity && (
-            <button
-              type="button"
-              onClick={onDeleteSelected}
-              title="Ausgewähltes Element löschen (Entf)"
-              className="h-7 px-2 rounded bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/40 text-rose-300 text-[11px] flex items-center gap-1 cursor-pointer"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              <span className="hidden lg:inline">Entf</span>
-            </button>
-          )}
         </div>
 
-        {/* Zoom Controls */}
-        <div className="flex items-center gap-2">
-          <span className="text-[10px] text-slate-400 hidden lg:inline">
-            Shortcuts: Leertaste · J/K/L · R (Red Zone) · B/C (Schnitt) · Entf
-          </span>
-          <button
-            type="button"
-            onClick={() => onSetZoom(Math.max(0.12, zoomPxPerSec / 1.3))}
-            className="p-1 rounded hover:bg-[#252b3b] text-slate-300 cursor-pointer"
-            title="Herauszoomen"
+        {/* Right: Track Height Scale (S/M/L) + Zoom */}
+        <div className="flex items-center gap-2 shrink-0">
+          <div
+            className="flex items-center bg-[#0d0f14] border border-[#2c3448] rounded p-0.5 text-[10px]"
+            title="Spurhöhe der Wellenform skalieren"
           >
-            <ZoomOut className="w-3.5 h-3.5" />
-          </button>
-          <input
-            type="range"
-            aria-label="Timeline Zoom"
-            min={0.12}
-            max={25}
-            step={0.1}
-            value={Math.min(25, zoomPxPerSec)}
-            onChange={(e) => onSetZoom(Number(e.target.value))}
-            className="w-24 accent-sky-400 cursor-pointer"
-          />
-          <button
-            type="button"
-            onClick={() => onSetZoom(Math.min(40, zoomPxPerSec * 1.3))}
-            className="p-1 rounded hover:bg-[#252b3b] text-slate-300 cursor-pointer"
-            title="Hineinzoomen"
-          >
-            <ZoomIn className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={zoomToFit}
-            title="Gesamte Aufnahme einpassen"
-            className="h-7 px-2 rounded bg-[#1a1f2b] hover:bg-[#252b3b] border border-[#272e3f] text-[11px] text-slate-300 flex items-center gap-1 cursor-pointer"
-          >
-            <Maximize2 className="w-3 h-3" />
-            <span>Fit</span>
-          </button>
+            {(['sm', 'md', 'lg'] as TrackScale[]).map((s) => (
+              <button
+                key={s}
+                type="button"
+                onClick={() => setTrackScale(s)}
+                className={`px-1.5 py-0.5 rounded uppercase font-mono cursor-pointer ${
+                  trackScale === s
+                    ? 'bg-sky-500/25 text-sky-200 font-semibold'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {s === 'sm' ? 'S' : s === 'md' ? 'M' : 'L'}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => onSetZoom(Math.max(0.15, zoomPxPerSec * 0.72))}
+              title="Herauszoomen"
+              className="p-1 rounded hover:bg-[#252b3b] text-slate-300 cursor-pointer"
+            >
+              <ZoomOut className="w-3.5 h-3.5" />
+            </button>
+            <input
+              type="range"
+              min={0.15}
+              max={30}
+              step={0.15}
+              value={Math.min(30, zoomPxPerSec)}
+              onChange={(e) => onSetZoom(Number(e.target.value))}
+              className="w-24 accent-sky-400 cursor-pointer"
+              aria-label="Timeline-Zoom"
+            />
+            <button
+              type="button"
+              onClick={() => onSetZoom(Math.min(45, zoomPxPerSec * 1.35))}
+              title="Hineinzoomen"
+              className="p-1 rounded hover:bg-[#252b3b] text-slate-300 cursor-pointer"
+            >
+              <ZoomIn className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const fitZoom = Math.max(
+                  0.15,
+                  (viewportWidth - 40) / Math.max(1, displayDurationSec)
+                );
+                onSetZoom(fitZoom);
+              }}
+              title="Gesamte Timeline einpassen"
+              className="h-7 px-2 rounded bg-[#1a1f2b] hover:bg-[#252b3b] border border-[#2c3448] text-[11px] text-slate-300 flex items-center gap-1 cursor-pointer"
+            >
+              <Maximize2 className="w-3 h-3" /> Fit
+            </button>
+          </div>
         </div>
       </div>
 
-      {/* Tracks + Scrollable Canvas */}
+      {/* Main Split: Fixed Track Headers (Left) + Scrollable Tracks with Thick Scrollbar (Right) */}
       <div className="flex-1 flex min-h-0 overflow-hidden">
-        {/* Left Sticky Track Headers */}
+        {/* Track Labels Column */}
         <div
           style={{ width: HEADER_WIDTH }}
           className="shrink-0 bg-[#13161e] border-r border-[#272e3f] flex flex-col text-[11px]"
         >
-          <div className="h-7 px-2.5 border-b border-[#272e3f] flex items-center text-[10px] font-mono text-slate-400">
-            ZEITACHSE
+          {/* Ruler Header */}
+          <div className="h-7 border-b border-[#272e3f] px-2.5 flex items-center justify-between text-[10px] font-mono text-slate-400 shrink-0">
+            <span>{viewMode === 'compact' ? 'NETTO' : 'QUELLE'}</span>
+            <span className="text-sky-300">{formatTimecodeShort(playheadSec)}</span>
           </div>
 
-          <div className="h-9 px-2.5 border-b border-[#272e3f] flex items-center justify-between">
-            <span className="flex items-center gap-1.5 text-emerald-300 font-medium">
-              <Shield className="w-3.5 h-3.5" /> Red Zones
-            </span>
-            <span className="text-[10px] font-mono text-slate-500">{project.redZones.length}</span>
-          </div>
-
-          <div className="h-14 px-2.5 border-b border-[#272e3f] flex flex-col justify-center">
-            <span className="flex items-center gap-1.5 text-slate-200 font-medium">
-              <Scissors className="w-3.5 h-3.5 text-rose-400" /> Schnitte &amp; Folgen
-            </span>
-            <span className="text-[10px] text-slate-500">
-              Rot: KI · Orange: Manuell
+          {/* Track 1 Header: Cut Pins (Compact) or Cut Blocks (Source) */}
+          <div className="h-10 border-b border-[#272e3f] px-2.5 flex items-center justify-between shrink-0">
+            <div className="flex items-center gap-1.5 text-rose-300 font-medium">
+              <Scissors className="w-3.5 h-3.5" />
+              <span>{viewMode === 'compact' ? 'Schnitt-Pins' : 'Schnitte'}</span>
+            </div>
+            <span className="font-mono text-[10px] text-slate-400">
+              {project.cuts.filter((c) => c.enabled).length}
             </span>
           </div>
 
-          <div className="h-14 px-2.5 border-b border-[#272e3f] flex flex-col justify-center gap-1">
+          {/* Track 2 Header: CapCut Clips & Audio Waveform */}
+          <div
+            style={{ height: waveHeight }}
+            className="border-b border-[#272e3f] px-2.5 flex flex-col justify-center gap-1.5 shrink-0"
+          >
             <div className="flex items-center justify-between">
-              <span className="flex items-center gap-1.5 text-slate-200 font-medium">
-                <Volume2 className="w-3.5 h-3.5 text-sky-400" /> Wellenform
+              <div className="flex items-center gap-1.5 text-sky-300 font-medium">
+                <Volume2 className="w-3.5 h-3.5" />
+                <span>{viewMode === 'compact' ? 'Clips & Audio' : 'Wellenform'}</span>
+              </div>
+              <span className="font-mono text-[9px] text-slate-500">
+                {viewMode === 'compact' ? `${compactLayout.clips.length} Clips` : ''}
               </span>
             </div>
-            <div className="flex rounded bg-[#0d0f14] p-0.5 border border-[#272e3f]">
+            <div className="flex rounded bg-[#0d0f14] border border-[#2c3448] p-0.5 text-[10px]">
               <button
                 type="button"
                 onClick={() => onSetAudioSourceMode('original')}
-                className={`flex-1 py-0.5 rounded text-[9px] font-medium cursor-pointer ${
+                className={`flex-1 py-0.5 rounded text-center cursor-pointer transition-colors ${
                   audioSourceMode === 'original'
-                    ? 'bg-sky-500/25 text-sky-200'
+                    ? 'bg-sky-500/25 text-sky-200 font-medium'
                     : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
@@ -505,9 +765,9 @@ export function TimelineContainer({
               <button
                 type="button"
                 onClick={() => onSetAudioSourceMode('vocals')}
-                className={`flex-1 py-0.5 rounded text-[9px] font-medium flex items-center justify-center gap-0.5 cursor-pointer ${
+                className={`flex-1 py-0.5 rounded text-center flex items-center justify-center gap-0.5 cursor-pointer transition-colors ${
                   audioSourceMode === 'vocals'
-                    ? 'bg-purple-500/25 text-purple-200'
+                    ? 'bg-purple-500/25 text-purple-200 font-medium'
                     : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
@@ -516,53 +776,388 @@ export function TimelineContainer({
             </div>
           </div>
 
-          <div className="h-12 px-2.5 flex items-center justify-between">
-            <span className="text-slate-300 font-medium">Transkript</span>
-            <span className="text-[10px] font-mono text-slate-500">
-              {project.transcript.length} Seg.
+          {/* Track 3 Header: Red Zones */}
+          <div className="h-8 border-b border-[#272e3f] px-2.5 flex items-center justify-between shrink-0">
+            <div className="flex items-center gap-1.5 text-emerald-400 font-medium">
+              <Shield className="w-3.5 h-3.5" />
+              <span>Red Zones</span>
+            </div>
+            <span className="font-mono text-[10px] text-slate-400">{project.redZones.length}</span>
+          </div>
+
+          {/* Track 4 Header: Transcript */}
+          <div className="h-11 px-2.5 flex items-center justify-between text-slate-300 shrink-0">
+            <span className="font-medium">Transkript</span>
+            <span className="font-mono text-[10px] text-slate-500">
+              {project.transcript.length}
             </span>
           </div>
         </div>
 
-        {/* Scrollable Multi-Layer Tracks */}
+        {/* Scrollable Multi-Track Canvas with Thick Grab-Friendly Scrollbar */}
         <div
           ref={scrollContainerRef}
-          onScroll={(e) => setScrollLeft(e.currentTarget.scrollLeft)}
           onWheel={handleWheel}
-          className="flex-1 overflow-x-auto overflow-y-hidden relative bg-[#0d0f14]"
+          onScroll={(e) => setScrollLeft(e.currentTarget.scrollLeft)}
+          onMouseMove={(e) => {
+            if (!dragState) {
+              setHoverSec(clientXToSourceTime(e.clientX));
+            }
+          }}
+          onMouseLeave={() => setHoverSec(null)}
+          className="flex-1 overflow-x-auto overflow-y-auto relative bg-[#0c0f15] timeline-scrollbar"
         >
-          <div style={{ width: timelineWidthPx }} className="relative h-full">
-            {/* Ruler */}
+          <div style={{ width: timelineWidthPx }} className="relative min-h-full">
+            {/* Time Ruler */}
             <div
               onMouseDown={(e) => {
+                onPlayheadChange(clientXToSourceTime(e.clientX));
                 setDragState({ kind: 'scrub' });
-                onPlayheadChange(clientXToTime(e.clientX));
               }}
               className="h-7 bg-[#151923] border-b border-[#272e3f] relative cursor-ew-resize"
             >
-              {rulerTicks.ticks.map((t) => (
+              {rulerTicks.map((t) => (
                 <div
                   key={t}
                   style={{ left: t * zoomPxPerSec }}
-                  className="absolute top-0 bottom-0 border-l border-[#2f374b] pl-1 text-[10px] font-mono text-slate-400 flex items-center pointer-events-none"
+                  className="absolute top-0 bottom-0 border-l border-[#2c3448] pl-1 text-[10px] font-mono text-slate-400 flex items-center pointer-events-none"
                 >
                   {formatTimecodeShort(t)}
                 </div>
               ))}
             </div>
 
-            {/* Track 1: Red Zones */}
+            {/* TRACK 1: Cut Pins (Compact CapCut Mode) OR Classic Cut Blocks (Source Mode) */}
+            {viewMode === 'compact' ? (
+              <div
+                onMouseDown={(e) => handleTrackCanvasClick(e, 'cuts')}
+                className="h-10 border-b border-[#272e3f] relative bg-[#12151f]"
+              >
+                {compactLayout.pins.map((pin) => {
+                  const x = pin.compactTime * zoomPxPerSec;
+                  const isSel = selectedEntity?.type === 'cut' && selectedEntity.id === pin.cut.id;
+                  const isHovered = hoveredPinId === pin.id;
+                  return (
+                    <div
+                      key={pin.id}
+                      style={{ left: x }}
+                      className="absolute top-0 bottom-0 -translate-x-1/2 flex flex-col items-center justify-center z-20"
+                    >
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.stopPropagation()}
+                        onMouseEnter={() => setHoveredPinId(pin.id)}
+                        onMouseLeave={() => setHoveredPinId(null)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSelectEntity({ type: 'cut', id: pin.cut.id });
+                          onPlayheadChange(Math.max(0, pin.sourceStart - 2));
+                        }}
+                        onDoubleClick={(e) => {
+                          e.stopPropagation();
+                          setViewMode('source');
+                          onSelectEntity({ type: 'cut', id: pin.cut.id });
+                          onPlayheadChange(pin.sourceStart);
+                        }}
+                        title={`${CATEGORY_LABELS[pin.cut.category]} (-${pin.duration.toFixed(1)}s): ${pin.cut.reason}\nDoppelklick: In Vollansicht aufklappen`}
+                        className={`px-1.5 h-6 rounded-full border text-[10px] font-mono whitespace-nowrap flex items-center gap-1 transition-all cursor-pointer shadow-sm ${
+                          isSel
+                            ? 'bg-rose-500 border-white text-white scale-105 z-30'
+                            : isHovered
+                              ? 'bg-rose-500/90 border-rose-200 text-white z-30'
+                              : pin.cut.source === 'manual'
+                                ? 'bg-orange-500/25 border-orange-400/75 text-orange-200'
+                                : 'bg-rose-500/25 border-rose-400/70 text-rose-200'
+                        }`}
+                      >
+                        <span className="w-1.5 h-1.5 rounded-full bg-current shrink-0" />
+                        <span>-{pin.duration.toFixed(1)}s</span>
+                        {(isSel || isHovered || zoomPxPerSec >= 3) && (
+                          <span className="max-w-[90px] truncate font-sans opacity-90">
+                            {CATEGORY_LABELS[pin.cut.category].split(' ')[0]}
+                          </span>
+                        )}
+                      </button>
+                      <div className="w-0.5 flex-1 bg-rose-500/80 pointer-events-none" />
+                    </div>
+                  );
+                })}
+
+                {/* Conscious Merge Buttons (🔗) between close adjacent cuts */}
+                {mergeablePairs.map(({ left, right, gapSec }) => {
+                  const midX = sourceToCompact((left.end + right.start) / 2, compactLayout) * zoomPxPerSec;
+                  return (
+                    <button
+                      key={`merge-${left.id}-${right.id}`}
+                      type="button"
+                      onMouseDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onMergeCuts(left.id, right.id);
+                      }}
+                      title={`Beide Schnitte bewusst verbinden (${gapSec.toFixed(2)}s Lücke dazwischen)`}
+                      style={{ left: midX }}
+                      className="absolute bottom-0.5 -translate-x-1/2 z-30 h-4 px-1 rounded bg-sky-500 hover:bg-sky-400 text-slate-950 text-[9px] font-bold flex items-center gap-0.5 shadow cursor-pointer"
+                    >
+                      <Link2 className="w-2.5 h-2.5" />
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              /* Classic Source Mode Cut Track (with strict No-Overlap drag!) */
+              <div
+                onMouseDown={(e) => handleTrackCanvasClick(e, 'cuts')}
+                className="h-10 border-b border-[#272e3f] relative bg-[#12151e]"
+              >
+                {project.cuts.map((cut) => {
+                  if (cut.collapsedByPadding) return null;
+                  const left = cut.start * zoomPxPerSec;
+                  const width = Math.max(8, (cut.end - cut.start) * zoomPxPerSec);
+                  const isSel = selectedEntity?.type === 'cut' && selectedEntity.id === cut.id;
+                  const isProtected = effective.protectedCutIds.has(cut.id);
+
+                  const colorClasses = !cut.enabled
+                    ? 'cut-hatched-disabled border-slate-500/70 text-slate-300'
+                    : cut.source === 'manual'
+                      ? 'bg-orange-500/35 border-orange-400 text-orange-100'
+                      : 'bg-rose-500/35 border-rose-400 text-rose-100';
+
+                  return (
+                    <div
+                      key={cut.id}
+                      style={{ left, width }}
+                      onMouseDown={(e) => {
+                        e.stopPropagation();
+                        onSelectEntity({ type: 'cut', id: cut.id });
+                        if (activeTool === 'razor') {
+                          const t = clientXToSourceTime(e.clientX);
+                          onSplitCutAt(cut.id, t);
+                          return;
+                        }
+                        setDragState({
+                          kind: 'cut_move',
+                          id: cut.id,
+                          startX: e.clientX,
+                          origStart: cut.start,
+                          origEnd: cut.end,
+                        });
+                      }}
+                      title={`${CATEGORY_LABELS[cut.category]} (${(cut.end - cut.start).toFixed(1)}s): ${cut.reason}`}
+                      className={`absolute top-1 bottom-1 rounded border text-[10px] px-1.5 flex items-center overflow-hidden cursor-grab active:cursor-grabbing ${colorClasses} ${
+                        isSel ? 'ring-2 ring-white z-20' : 'z-10'
+                      }`}
+                    >
+                      {isProtected && (
+                        <div className="absolute inset-0 protected-cut-overlay pointer-events-none" />
+                      )}
+                      <div
+                        onMouseDown={(e) => {
+                          e.stopPropagation();
+                          onSelectEntity({ type: 'cut', id: cut.id });
+                          setDragState({
+                            kind: 'cut_left',
+                            id: cut.id,
+                            startX: e.clientX,
+                            origStart: cut.start,
+                            origEnd: cut.end,
+                          });
+                        }}
+                        className="absolute left-0 top-0 bottom-0 w-2 cursor-ew-resize hover:bg-white/40 z-10"
+                      />
+                      <span className="truncate relative z-0 font-medium">
+                        {!cut.enabled ? '✕ ' : ''}
+                        {CATEGORY_LABELS[cut.category]} · {(cut.end - cut.start).toFixed(1)}s
+                      </span>
+                      <div
+                        onMouseDown={(e) => {
+                          e.stopPropagation();
+                          onSelectEntity({ type: 'cut', id: cut.id });
+                          setDragState({
+                            kind: 'cut_right',
+                            id: cut.id,
+                            startX: e.clientX,
+                            origStart: cut.start,
+                            origEnd: cut.end,
+                          });
+                        }}
+                        className="absolute right-0 top-0 bottom-0 w-2 cursor-ew-resize hover:bg-white/40 z-10"
+                      />
+                    </div>
+                  );
+                })}
+
+                {/* Conscious Merge Buttons (🔗) in Source Mode */}
+                {mergeablePairs.map(({ left, right, gapSec }) => {
+                  const midX = ((left.end + right.start) / 2) * zoomPxPerSec;
+                  return (
+                    <button
+                      key={`merge-src-${left.id}-${right.id}`}
+                      type="button"
+                      onMouseDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onMergeCuts(left.id, right.id);
+                      }}
+                      title={`Beide Schnitte bewusst verbinden (${gapSec.toFixed(2)}s Lücke dazwischen)`}
+                      style={{ left: midX }}
+                      className="absolute top-1/2 -translate-x-1/2 -translate-y-1/2 z-30 h-5 px-1 rounded-full bg-sky-500 hover:bg-sky-400 text-slate-950 text-[9px] font-bold flex items-center shadow cursor-pointer"
+                    >
+                      <Link2 className="w-3 h-3" />
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* TRACK 2: CapCut Clip Cards + Rich Audio Waveform */}
             <div
-              onMouseDown={(e) => handleTrackMouseDown(e, 'redzone')}
-              className="h-9 border-b border-[#272e3f] relative bg-[#0e1319] cursor-crosshair"
+              style={{ height: waveHeight }}
+              onMouseDown={(e) => handleTrackCanvasClick(e, 'audio')}
+              className={`border-b border-[#272e3f] relative bg-[#0c1018] ${
+                activeTool === 'razor' ? 'cursor-crosshair' : 'cursor-pointer'
+              }`}
+            >
+              <WaveformCanvas
+                peaks={activePeaks}
+                sampleRateHz={project.waveform.sampleRateHz}
+                durationSec={project.durationSec}
+                zoomPxPerSec={zoomPxPerSec}
+                scrollLeft={scrollLeft}
+                viewportWidth={viewportWidth}
+                height={waveHeight}
+                viewMode={viewMode}
+                compactLayout={compactLayout}
+                audioSourceMode={audioSourceMode}
+                effectiveCuts={effective.intervals}
+                redZones={project.redZones}
+              />
+
+              {/* Compact Mode: Clip Borders, Clip Duration Labels, Red Cut Seam Lines & Ripple-Trim Handles! */}
+              {viewMode === 'compact' && (
+                <div className="absolute inset-0 pointer-events-none">
+                  {compactLayout.clips.map((clip) => {
+                    const left = clip.compactStart * zoomPxPerSec;
+                    const width = Math.max(4, clip.duration * zoomPxPerSec);
+                    if (left + width < scrollLeft - 100 || left > scrollLeft + viewportWidth + 100) {
+                      return null;
+                    }
+                    const leftPin = compactLayout.pins.find(
+                      (p) => Math.abs(p.sourceEnd - clip.sourceStart) < 0.08
+                    );
+                    const rightPin = compactLayout.pins.find(
+                      (p) => Math.abs(p.sourceStart - clip.sourceEnd) < 0.08
+                    );
+                    return (
+                      <div
+                        key={clip.id}
+                        style={{ left, width }}
+                        className="absolute top-1 bottom-1 rounded-md border border-sky-400/25 pointer-events-none overflow-hidden"
+                      >
+                        {width >= 68 && (
+                          <div className="px-1.5 py-0.5 text-[9px] font-mono text-sky-200/75 bg-gradient-to-b from-slate-950/75 to-transparent truncate">
+                            {formatDurationHuman(clip.duration)}
+                          </div>
+                        )}
+
+                        {/* Left Ripple-Trim Handle (adjusts cut BEFORE this clip) */}
+                        {leftPin && width >= 14 && (
+                          <div
+                            onMouseDown={(e) => {
+                              e.stopPropagation();
+                              onSelectEntity({ type: 'cut', id: leftPin.cut.id });
+                              setDragState({
+                                kind: 'ripple_cut_right',
+                                cutId: leftPin.cut.id,
+                                startX: e.clientX,
+                                origStart: leftPin.cut.start,
+                                origEnd: leftPin.cut.end,
+                              });
+                            }}
+                            title="Clip-Anfang ziehen (Schnitt davor verlängern / verkürzen)"
+                            className="pointer-events-auto absolute left-0 top-0 bottom-0 w-2.5 cursor-ew-resize hover:bg-sky-400/50 transition-colors flex items-center justify-center group"
+                          >
+                            <div className="w-0.5 h-5 rounded-full bg-sky-300/60 group-hover:bg-white" />
+                          </div>
+                        )}
+
+                        {/* Right Ripple-Trim Handle (adjusts cut AFTER this clip) */}
+                        {rightPin && width >= 14 && (
+                          <div
+                            onMouseDown={(e) => {
+                              e.stopPropagation();
+                              onSelectEntity({ type: 'cut', id: rightPin.cut.id });
+                              setDragState({
+                                kind: 'ripple_cut_left',
+                                cutId: rightPin.cut.id,
+                                startX: e.clientX,
+                                origStart: rightPin.cut.start,
+                                origEnd: rightPin.cut.end,
+                              });
+                            }}
+                            title="Clip-Ende ziehen (Schnitt danach verlängern / verkürzen)"
+                            className="pointer-events-auto absolute right-0 top-0 bottom-0 w-2.5 cursor-ew-resize hover:bg-sky-400/50 transition-colors flex items-center justify-center group"
+                          >
+                            <div className="w-0.5 h-5 rounded-full bg-sky-300/60 group-hover:bg-white" />
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+
+                  {/* Crisp vertical red seam lines connecting pins down through the clip track */}
+                  {compactLayout.pins.map((pin) => {
+                    const x = pin.compactTime * zoomPxPerSec;
+                    const isSel = selectedEntity?.type === 'cut' && selectedEntity.id === pin.cut.id;
+                    return (
+                      <div
+                        key={`seam-${pin.id}`}
+                        style={{ left: x }}
+                        className={`absolute top-0 bottom-0 -translate-x-1/2 pointer-events-none ${
+                          isSel
+                            ? 'w-0.5 bg-rose-400 shadow-[0_0_8px_rgba(251,113,133,0.9)]'
+                            : 'w-px bg-rose-500/75'
+                        }`}
+                      />
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Mark In / Mark Out visual highlight */}
+              {markInSec !== null && markOutSec !== null && Math.abs(markOutSec - markInSec) > 0.1 && (
+                <div
+                  style={{
+                    left: Math.min(timeToX(markInSec), timeToX(markOutSec)),
+                    width: Math.max(4, Math.abs(timeToX(markOutSec) - timeToX(markInSec))),
+                  }}
+                  className="absolute top-0 bottom-0 bg-orange-500/25 border-x-2 border-orange-400 pointer-events-none z-20"
+                />
+              )}
+
+              {/* Razor anchor preview */}
+              {razorAnchorSec !== null && (
+                <div
+                  style={{ left: timeToX(razorAnchorSec) }}
+                  className="absolute top-0 bottom-0 w-0.5 bg-amber-400 pointer-events-none z-20"
+                />
+              )}
+            </div>
+
+            {/* TRACK 3: Red Zones (Sperrzonen) */}
+            <div
+              onMouseDown={(e) => handleTrackCanvasClick(e, 'redzone')}
+              className="h-8 border-b border-[#272e3f] relative bg-[#10141c]"
             >
               {project.redZones.map((rz) => {
-                const left = rz.start * zoomPxPerSec;
-                const width = Math.max(8, (rz.end - rz.start) * zoomPxPerSec);
-                const selected = selectedEntity?.type === 'redzone' && selectedEntity.id === rz.id;
+                const left = timeToX(rz.start);
+                const right = timeToX(rz.end);
+                const width = Math.max(8, right - left);
+                const isSel = selectedEntity?.type === 'redzone' && selectedEntity.id === rz.id;
                 return (
                   <div
                     key={rz.id}
+                    style={{ left, width }}
                     onMouseDown={(e) => {
                       e.stopPropagation();
                       onSelectEntity({ type: 'redzone', id: rz.id });
@@ -574,12 +1169,8 @@ export function TimelineContainer({
                         origEnd: rz.end,
                       });
                     }}
-                    style={{ left, width }}
-                    title={`${rz.label} (${(rz.end - rz.start).toFixed(1)}s)`}
-                    className={`absolute top-1 bottom-1 rounded redzone-striped border flex items-center px-2 text-[10px] font-medium text-emerald-200 cursor-grab active:cursor-grabbing ${
-                      selected
-                        ? 'border-emerald-300 ring-1 ring-emerald-400/70 z-10'
-                        : 'border-emerald-500/60'
+                    className={`absolute top-1 bottom-1 rounded redzone-striped border border-emerald-400/80 text-emerald-200 text-[10px] px-1.5 flex items-center overflow-hidden cursor-grab active:cursor-grabbing ${
+                      isSel ? 'ring-2 ring-emerald-300 z-20' : 'z-10'
                     }`}
                   >
                     <div
@@ -594,9 +1185,9 @@ export function TimelineContainer({
                           origEnd: rz.end,
                         });
                       }}
-                      className="absolute left-0 top-0 bottom-0 w-1.5 cursor-ew-resize hover:bg-emerald-300/60 rounded-l"
+                      className="absolute left-0 top-0 bottom-0 w-1.5 cursor-ew-resize hover:bg-emerald-300/60"
                     />
-                    <span className="truncate pointer-events-none">{rz.label}</span>
+                    <span className="truncate font-medium">🔒 {rz.label}</span>
                     <div
                       onMouseDown={(e) => {
                         e.stopPropagation();
@@ -609,223 +1200,94 @@ export function TimelineContainer({
                           origEnd: rz.end,
                         });
                       }}
-                      className="absolute right-0 top-0 bottom-0 w-1.5 cursor-ew-resize hover:bg-emerald-300/60 rounded-r"
+                      className="absolute right-0 top-0 bottom-0 w-1.5 cursor-ew-resize hover:bg-emerald-300/60"
                     />
                   </div>
                 );
               })}
 
-              {/* Drag preview for new Red Zone */}
               {dragState?.kind === 'create_redzone' && (
                 <div
                   style={{
-                    left: Math.min(dragState.anchorSec, dragState.currentSec) * zoomPxPerSec,
+                    left: Math.min(timeToX(dragState.anchorSec), timeToX(dragState.currentSec)),
                     width: Math.max(
                       4,
-                      Math.abs(dragState.currentSec - dragState.anchorSec) * zoomPxPerSec
+                      Math.abs(timeToX(dragState.currentSec) - timeToX(dragState.anchorSec))
                     ),
                   }}
-                  className="absolute top-1 bottom-1 rounded bg-emerald-500/35 border border-emerald-300 pointer-events-none"
+                  className="absolute top-1 bottom-1 rounded bg-emerald-400/30 border border-dashed border-emerald-300 pointer-events-none"
                 />
               )}
             </div>
 
-            {/* Track 2: Cut Segments */}
-            <div
-              onMouseDown={(e) => handleTrackMouseDown(e, 'cuts')}
-              className="h-14 border-b border-[#272e3f] relative bg-[#10141c]"
-            >
-              {project.cuts.map((cut) => {
-                const left = cut.start * zoomPxPerSec;
-                const width = Math.max(6, (cut.end - cut.start) * zoomPxPerSec);
-                const selected = selectedEntity?.type === 'cut' && selectedEntity.id === cut.id;
-                const isProtected = effective.protectedCutIds.has(cut.id);
-
-                let blockClass =
-                  'bg-rose-500/30 border-rose-500/80 text-rose-100 hover:bg-rose-500/40';
-                if (!cut.enabled) {
-                  blockClass =
-                    'cut-hatched-disabled border-slate-500/70 text-slate-300 opacity-85';
-                } else if (cut.source === 'manual') {
-                  blockClass =
-                    'bg-orange-500/35 border-orange-400 text-orange-100 hover:bg-orange-500/45';
-                }
-
-                return (
-                  <div
-                    key={cut.id}
-                    onMouseDown={(e) => {
-                      e.stopPropagation();
-                      if (activeTool === 'razor') {
-                        onSplitCutAt(cut.id, snapTime(clientXToTime(e.clientX)));
-                        return;
-                      }
-                      onSelectEntity({ type: 'cut', id: cut.id });
-                      setDragState({
-                        kind: 'cut_move',
-                        id: cut.id,
-                        startX: e.clientX,
-                        origStart: cut.start,
-                        origEnd: cut.end,
-                      });
-                    }}
-                    onDoubleClick={(e) => {
-                      e.stopPropagation();
-                      onUpdateCut(cut.id, { enabled: !cut.enabled }, true);
-                    }}
-                    title={`${CATEGORY_LABELS[cut.category]} · ${(cut.end - cut.start).toFixed(1)}s — ${cut.reason}`}
-                    style={{ left, width }}
-                    className={`absolute top-1.5 bottom-1.5 rounded border px-1.5 flex items-center justify-between text-[10px] overflow-hidden cursor-grab active:cursor-grabbing ${blockClass} ${
-                      selected ? 'ring-2 ring-sky-400 z-10' : ''
-                    }`}
-                  >
-                    {/* Left Trim Handle */}
-                    <div
-                      onMouseDown={(e) => {
-                        e.stopPropagation();
-                        onSelectEntity({ type: 'cut', id: cut.id });
-                        setDragState({
-                          kind: 'cut_left',
-                          id: cut.id,
-                          startX: e.clientX,
-                          origStart: cut.start,
-                          origEnd: cut.end,
-                        });
-                      }}
-                      className="absolute left-0 top-0 bottom-0 w-1.5 cursor-ew-resize hover:bg-white/40 z-20"
-                    />
-
-                    {/* Visual Red Zone mask overlay on overlapped portions */}
-                    {isProtected &&
-                      project.redZones
-                        .filter((rz) => rz.end > cut.start && rz.start < cut.end)
-                        .map((rz) => {
-                          const ovStart = Math.max(cut.start, rz.start);
-                          const ovEnd = Math.min(cut.end, rz.end);
-                          return (
-                            <div
-                              key={`${cut.id}-${rz.id}`}
-                              style={{
-                                left: (ovStart - cut.start) * zoomPxPerSec,
-                                width: Math.max(2, (ovEnd - ovStart) * zoomPxPerSec),
-                              }}
-                              className="absolute top-0 bottom-0 protected-cut-overlay border-x border-emerald-400/70 pointer-events-none"
-                            />
-                          );
-                        })}
-
-                    <span className="truncate relative z-10 pointer-events-none font-medium">
-                      {width > 42 ? CATEGORY_LABELS[cut.category] : ''}
-                    </span>
-
-                    {/* Right Trim Handle */}
-                    <div
-                      onMouseDown={(e) => {
-                        e.stopPropagation();
-                        onSelectEntity({ type: 'cut', id: cut.id });
-                        setDragState({
-                          kind: 'cut_right',
-                          id: cut.id,
-                          startX: e.clientX,
-                          origStart: cut.start,
-                          origEnd: cut.end,
-                        });
-                      }}
-                      className="absolute right-0 top-0 bottom-0 w-1.5 cursor-ew-resize hover:bg-white/40 z-20"
-                    />
-                  </div>
-                );
-              })}
-
-              {/* Drag preview for new manual Cut */}
-              {dragState?.kind === 'create_cut' && (
-                <div
-                  style={{
-                    left: Math.min(dragState.anchorSec, dragState.currentSec) * zoomPxPerSec,
-                    width: Math.max(
-                      4,
-                      Math.abs(dragState.currentSec - dragState.anchorSec) * zoomPxPerSec
-                    ),
-                  }}
-                  className="absolute top-1.5 bottom-1.5 rounded bg-orange-500/40 border border-orange-300 pointer-events-none"
-                />
-              )}
-            </div>
-
-            {/* Track 3: Waveform */}
-            <div
-              onMouseDown={(e) => {
-                if (e.button === 0) onPlayheadChange(clientXToTime(e.clientX));
-              }}
-              className="h-14 border-b border-[#272e3f] relative bg-[#0c0f15]"
-            >
-              <WaveformCanvas
-                peaks={
-                  audioSourceMode === 'vocals'
-                    ? project.waveform.isolatedVocalsPeaks
-                    : project.waveform.originalPeaks
-                }
-                sampleRateHz={project.waveform.sampleRateHz}
-                durationSec={project.durationSec}
-                zoomPxPerSec={zoomPxPerSec}
-                scrollLeft={scrollLeft}
-                viewportWidth={viewportWidth}
-                audioSourceMode={audioSourceMode}
-                effectiveCuts={effective.intervals}
-                redZones={project.redZones}
-              />
-            </div>
-
-            {/* Track 4: Transcript */}
+            {/* TRACK 4: Synchronized Transcript Strip */}
             <TranscriptTrack
               transcript={project.transcript}
               zoomPxPerSec={zoomPxPerSec}
               scrollLeft={scrollLeft}
               viewportWidth={viewportWidth}
               playheadSec={playheadSec}
+              viewMode={viewMode}
+              compactLayout={compactLayout}
               onSeek={onPlayheadChange}
             />
 
-            {/* Episode Split Vertical Lines (spanning all tracks) */}
-            {project.episodeSplits.map((ep, idx) => {
-              const x = ep.time * zoomPxPerSec;
-              const selected = selectedEntity?.type === 'episode' && selectedEntity.id === ep.id;
+            {/* Episode Split Lines */}
+            {project.episodeSplits.map((ep) => {
+              const x = timeToX(ep.time);
+              const isSel = selectedEntity?.type === 'episode' && selectedEntity.id === ep.id;
               return (
                 <div
                   key={ep.id}
                   style={{ left: x }}
-                  onMouseDown={(e) => {
-                    e.stopPropagation();
-                    onSelectEntity({ type: 'episode', id: ep.id });
-                    setDragState({
-                      kind: 'ep_move',
-                      id: ep.id,
-                      startX: e.clientX,
-                      origTime: ep.time,
-                    });
-                  }}
-                  title={`${ep.title} — ${ep.reason}`}
-                  className="absolute top-0 bottom-0 w-0.5 bg-purple-400/90 hover:bg-purple-300 cursor-ew-resize z-20"
+                  className="absolute top-0 bottom-0 z-30 pointer-events-none"
                 >
                   <div
-                    className={`-translate-x-1/2 mt-0.5 px-1.5 py-0.5 rounded text-[9px] font-semibold whitespace-nowrap border shadow ${
-                      selected
-                        ? 'bg-purple-500 text-white border-purple-200'
-                        : 'bg-purple-950/95 text-purple-200 border-purple-400/70'
+                    onMouseDown={(e) => {
+                      e.stopPropagation();
+                      onSelectEntity({ type: 'episode', id: ep.id });
+                      setDragState({
+                        kind: 'ep_move',
+                        id: ep.id,
+                        startX: e.clientX,
+                        origTime: ep.time,
+                      });
+                    }}
+                    title={`${ep.title} (${formatTimecodeShort(ep.time)}): ${ep.reason}`}
+                    className={`pointer-events-auto -translate-x-1/2 px-1.5 py-0.5 rounded-b text-[9px] font-semibold whitespace-nowrap cursor-ew-resize flex items-center gap-1 shadow ${
+                      isSel
+                        ? 'bg-purple-500 text-white ring-2 ring-white'
+                        : 'bg-purple-600/90 hover:bg-purple-500 text-purple-50'
                     }`}
                   >
-                    F{idx + 1}→F{idx + 2}
+                    <Flag className="w-2.5 h-2.5" />
+                    <span>{ep.title}</span>
                   </div>
+                  <div className="w-0.5 h-full bg-purple-500/80 -translate-x-[1px]" />
                 </div>
               );
             })}
 
-            {/* Playhead Line */}
+            {/* Magnetic Razor Hover Guide Line */}
+            {activeTool === 'razor' && hoverX !== null && hoverSec !== null && (
+              <div
+                style={{ left: hoverX }}
+                className="absolute top-7 bottom-0 w-px bg-amber-400/90 pointer-events-none z-35"
+              >
+                <div className="absolute -top-0.5 left-1 px-1.5 py-0.2 rounded bg-amber-500 text-slate-950 font-mono text-[9px] font-bold whitespace-nowrap flex items-center gap-0.5 shadow">
+                  <Scissors className="w-2.5 h-2.5" />
+                  {formatTimecodeShort(hoverSec)}
+                </div>
+              </div>
+            )}
+
+            {/* Synchronized Playhead */}
             <div
               style={{ left: playheadX }}
-              className="absolute top-0 bottom-0 w-0.5 bg-sky-400 pointer-events-none z-30 shadow-[0_0_8px_rgba(56,189,248,0.8)]"
+              className="absolute top-0 bottom-0 z-40 pointer-events-none"
             >
-              <div className="w-3 h-3 -ml-[5px] bg-sky-400 rotate-45 -mt-1 rounded-[1px]" />
+              <div className="w-3 h-3 -translate-x-1/2 bg-sky-400 rotate-45 -mt-1.5 shadow-[0_0_8px_rgba(56,189,248,0.85)]" />
+              <div className="w-0.5 h-full bg-sky-400 -translate-x-[1px] shadow-[0_0_6px_rgba(56,189,248,0.65)]" />
             </div>
           </div>
         </div>

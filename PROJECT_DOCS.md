@@ -211,6 +211,11 @@ python main.py --mode find-highlights --project-json <in.json> --output-json <ou
     - **Repository:** Öffentliches GitHub-Repo `https://github.com/Zashun/Tafelcut` mit automatischer GitHub Actions Release-Pipeline (`.github/workflows/release.yml`), die bei jedem `v*`-Tag auf `windows-latest` den signierten NSIS-Installer (`Tafelcut_*_x64-setup.exe` inkl. FFmpeg & `python-worker/`) und `latest.json` baut & veröffentlicht.
     - **Auto-Updater (`tauri-plugin-updater` + `tauri-plugin-process`):** Prüft beim App-Start (3 s) sowie alle 45 Minuten im laufenden Betrieb still auf neue GitHub-Releases. Zeigt unten rechts `UpdateNotification.tsx` mit **„Jetzt installieren“** (Autosave + Download-Fortschritt + automatischer Neustart) und **„Später“** (kompakter `Update vX.Y.Z`-Badge in der `TopBar`).
     - **1-Befehl-Releases:** `.\scripts\release.ps1 -Version "0.8.1" -Notes "..."` aktualisiert alle Versionsdateien, taggt und pusht automatisch.
+24. **Version 0.9.0 – CapCut-Kompakt-Timeline, Ripple-Trim, No-Overlap, dicker Scrollbalken, Spurhöhen-Regler & interaktive Click-Tour (`rippleTimeline.ts`, `TimelineContainer.tsx`, `WaveformCanvas.tsx`, `TranscriptTrack.tsx`, `SpotlightTour.tsx`):**
+    - **CapCut-Kompakt-Ansicht (Standard) & Vollansicht:** Timeline schrumpft live auf die Netto-Länge zusammen; geschnittene Bereiche erscheinen als schlanke rote Schnitt-Pins mit Beschreibungschip darüber (Doppelklick klappt in Vollansicht auf). Behaltene Clips haben blaue **Ripple-Trim-Griffe** zum direkten Verlängern/Verkürzen der Schnitte mit der Maus.
+    - **CapCut-Wellenform & Skalierung:** Satte, gefüllte Verlauf-Wellenform in abgerundeten Clip-Karten, 3 Spurhöhen (`S / M / L`: `72 / 112 / 156 px`), griffiger 15-px-Scrollbalken (`.timeline-scrollbar`) und bis zu 65 % Fensterhöhe ziehbarer Timeline-Splitter.
+    - **Kein Überlagern + bewusstes Verbinden + Präzisions-Schnitt:** `clampCutWithoutOverlap()` verhindert Schnitt-Überlagerungen; nahe Schnitte (`≤ 1,0 s`) zeigen ein explizites `🔗`-Verbinden-Symbol (`mergeAdjacentCuts`). Magnetische Schnitt-Führungslinie (`B`) + `I` / `O` / `Entf` (Mark-In / Mark-Out).
+    - **Interaktive 8-Schritte-Click-Tour (`SpotlightTour.tsx`):** Geführtes Spotlight-Tutorial beim Erststart und jederzeit über `? Tour` in der Top-Bar.
 
 ---
 

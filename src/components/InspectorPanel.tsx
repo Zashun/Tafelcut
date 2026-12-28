@@ -112,7 +112,7 @@ export function InspectorPanel({
   }, [selectedEntity]);
 
   return (
-    <aside className="h-full flex flex-col bg-[#13161e] min-w-0">
+    <aside data-tour="inspector-rules" className="h-full flex flex-col bg-[#13161e] min-w-0">
       {/* Tab Header */}
       <div className="h-8 px-2 bg-[#13161e] border-b border-[#272e3f] flex items-center gap-1 shrink-0">
         <button

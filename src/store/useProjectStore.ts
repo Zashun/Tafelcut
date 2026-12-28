@@ -441,6 +441,40 @@ export function useProjectStore() {
     [commitWithHistory, project]
   );
 
+  const mergeAdjacentCuts = useCallback(
+    (leftId: string, rightId: string) => {
+      commitWithHistory((prev) => {
+        const a = prev.cuts.find((c) => c.id === leftId);
+        const b = prev.cuts.find((c) => c.id === rightId);
+        if (!a || !b) return prev;
+        const merged: CutSegment = {
+          ...a,
+          start: Number(Math.min(a.start, b.start).toFixed(2)),
+          end: Number(Math.max(a.end, b.end).toFixed(2)),
+          enabled: a.enabled || b.enabled,
+          userOverride: true,
+          rawStart: undefined,
+          rawEnd: undefined,
+          collapsedByPadding: false,
+          reason:
+            a.reason === b.reason
+              ? a.reason
+              : `Zusammengeführt: ${a.reason.slice(0, 60)} + ${b.reason.slice(0, 60)}`,
+        };
+        return {
+          ...prev,
+          cuts: prev.cuts
+            .filter((c) => c.id !== leftId && c.id !== rightId)
+            .concat(merged)
+            .sort((x, y) => x.start - y.start),
+        };
+      });
+      setSelectedEntity({ type: 'cut', id: leftId });
+      showToast('Zwei Schnitte sauber miteinander verbunden');
+    },
+    [commitWithHistory, showToast]
+  );
+
   const addRedZone = useCallback(
     (start: number, end: number, label = 'Red Zone (Sperrzone)') => {
       if (!project) return null;
@@ -724,6 +758,7 @@ export function useProjectStore() {
     updateCut,
     deleteCut,
     splitCutAt,
+    mergeAdjacentCuts,
     addRedZone,
     updateRedZone,
     deleteRedZone,

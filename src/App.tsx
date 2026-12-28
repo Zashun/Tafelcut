@@ -6,6 +6,7 @@ import { ExportStudioModal } from './components/ExportStudioModal';
 import { HighlightsModal } from './components/HighlightsModal';
 import { InspectorPanel } from './components/InspectorPanel';
 import { SetupCheckModal } from './components/SetupCheckModal';
+import { SpotlightTour } from './components/SpotlightTour';
 import { TimelineContainer } from './components/Timeline/TimelineContainer';
 import { TopBar } from './components/TopBar';
 import { TrackConfirmModal } from './components/TrackConfirmModal';
@@ -105,10 +106,49 @@ export function App() {
   const [updateError, setUpdateError] = useState<string | null>(null);
   const dismissedUpdateVersionRef = useRef<string | null>(null);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
+  const [tourOpen, setTourOpen] = useState(false);
+  const [markInSec, setMarkInSec] = useState<number | null>(null);
+  const [markOutSec, setMarkOutSec] = useState<number | null>(null);
   const [splitPercent, setSplitPercent] = useState(60);
-  const [timelineHeightPx, setTimelineHeightPx] = useState(295);
+  const [timelineHeightPx, setTimelineHeightPx] = useState(325);
   const projectRef = useRef<ProjectState | null>(null);
   projectRef.current = store.project;
+
+  // Auto-open interactive Click-Tour once on first start (after Setup modal is closed)
+  useEffect(() => {
+    if (setupOpen) return;
+    try {
+      if (localStorage.getItem('tafelcut_tour_seen_v09') === '1') return;
+    } catch {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setTourOpen(true);
+    }, 1100);
+    return () => window.clearTimeout(timer);
+  }, [setupOpen]);
+
+  const handleCloseTour = useCallback(() => {
+    setTourOpen(false);
+    try {
+      localStorage.setItem('tafelcut_tour_seen_v09', '1');
+    } catch {
+      // ignore storage quota errors
+    }
+  }, []);
+
+  const handleCutMarkRange = useCallback(() => {
+    if (markInSec === null || markOutSec === null) return;
+    const s = Math.min(markInSec, markOutSec);
+    const e = Math.max(markInSec, markOutSec);
+    if (e - s < 0.3) {
+      store.showToast('In/Out-Bereich ist kürzer als 0,3s');
+      return;
+    }
+    store.addCut(s, e);
+    setMarkInSec(null);
+    setMarkOutSec(null);
+  }, [markInSec, markOutSec, store]);
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
@@ -851,7 +891,7 @@ export function App() {
       ) {
         return;
       }
-      if (setupOpen || reviewOpen || exportOpen || highlightsOpen || !store.project) return;
+      if (setupOpen || reviewOpen || exportOpen || highlightsOpen || tourOpen || !store.project) return;
 
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault();
@@ -938,10 +978,28 @@ export function App() {
         case 'e':
           store.setActiveTool('episode');
           break;
+        case 'i':
+          e.preventDefault();
+          setMarkInSec(store.playheadSec);
+          store.showToast('Mark-In gesetzt (drücke O für Ende, dann Entf zum Schneiden)');
+          break;
+        case 'o':
+          e.preventDefault();
+          setMarkOutSec(store.playheadSec);
+          store.showToast('Mark-Out gesetzt (drücke Entf zum Ausschneiden)');
+          break;
         case 'delete':
         case 'backspace':
           e.preventDefault();
-          store.deleteSelectedEntity();
+          if (
+            markInSec !== null &&
+            markOutSec !== null &&
+            Math.abs(markOutSec - markInSec) >= 0.3
+          ) {
+            handleCutMarkRange();
+          } else {
+            store.deleteSelectedEntity();
+          }
           break;
       }
     };
@@ -950,13 +1008,17 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     exportOpen,
+    handleCutMarkRange,
     handleSaveProject,
     highlightsOpen,
     jumpToRelativeCut,
+    markInSec,
+    markOutSec,
     reviewOpen,
     setupOpen,
     store,
     toggleCurrentCut,
+    tourOpen,
   ]);
 
   const project = store.project;
@@ -991,6 +1053,7 @@ export function App() {
           store.showToast('Hintergrund-Proxy abgebrochen');
         }}
         onOpenSetupCheck={() => setSetupOpen(true)}
+        onOpenTour={() => setTourOpen(true)}
         availableUpdateVersion={pendingUpdate?.version ?? null}
         onShowUpdate={() => setUpdateBannerVisible(true)}
         onOpenReview={() => {
@@ -1133,14 +1196,15 @@ export function App() {
             </div>
           </div>
 
-          {/* Horizontal Splitter */}
+          {/* Horizontal Splitter (grippier handle, expandable up to 65% of window height) */}
           <div
             onMouseDown={(e) => {
               const startY = e.clientY;
               const startH = timelineHeightPx;
+              const maxH = Math.max(460, Math.floor(window.innerHeight * 0.65));
               const onMove = (ev: MouseEvent) => {
                 const dy = startY - ev.clientY;
-                setTimelineHeightPx(Math.max(245, Math.min(520, startH + dy)));
+                setTimelineHeightPx(Math.max(245, Math.min(maxH, startH + dy)));
               };
               const onUp = () => {
                 window.removeEventListener('mousemove', onMove);
@@ -1149,8 +1213,11 @@ export function App() {
               window.addEventListener('mousemove', onMove);
               window.addEventListener('mouseup', onUp);
             }}
-            className="h-1 bg-[#272e3f] hover:bg-sky-500 cursor-row-resize shrink-0 transition-colors"
-          />
+            title="Ziehen zum Vergrößern/Verkleinern der Timeline"
+            className="h-2 bg-[#161a24] border-y border-[#272e3f] hover:bg-sky-500/35 hover:border-sky-500/70 cursor-row-resize shrink-0 transition-colors flex items-center justify-center group"
+          >
+            <div className="w-12 h-0.5 rounded-full bg-slate-600 group-hover:bg-sky-300 transition-colors" />
+          </div>
 
           {/* Zone 3: Multi-Layer Timeline */}
           <div style={{ height: timelineHeightPx }} className="shrink-0 min-h-[245px]">
@@ -1162,6 +1229,8 @@ export function App() {
               snapEnabled={store.snapEnabled}
               audioSourceMode={store.audioSourceMode}
               selectedEntity={store.selectedEntity}
+              markInSec={markInSec}
+              markOutSec={markOutSec}
               canUndo={store.canUndo}
               canRedo={store.canRedo}
               onPlayheadChange={store.setPlayheadSec}
@@ -1170,10 +1239,16 @@ export function App() {
               onToggleSnap={() => store.setSnapEnabled((s) => !s)}
               onSetAudioSourceMode={store.setAudioSourceMode}
               onSelectEntity={store.setSelectedEntity}
+              onClearMarkRange={() => {
+                setMarkInSec(null);
+                setMarkOutSec(null);
+              }}
+              onCutMarkRange={handleCutMarkRange}
               onUndo={store.undo}
               onRedo={store.redo}
               onAddCut={(s, e) => store.addCut(s, e)}
               onUpdateCut={store.updateCut}
+              onMergeCuts={store.mergeAdjacentCuts}
               onSplitCutAt={store.splitCutAt}
               onAddRedZone={(s, e) => store.addRedZone(s, e)}
               onUpdateRedZone={store.updateRedZone}
@@ -1447,6 +1522,9 @@ export function App() {
           }}
         />
       )}
+
+      {/* Interactive 8-Step Spotlight Click-Tour */}
+      <SpotlightTour open={tourOpen} onClose={handleCloseTour} />
 
       {/* Toast Notification */}
       {store.toastMessage && (

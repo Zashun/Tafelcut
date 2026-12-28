@@ -6,6 +6,7 @@ import {
   Download,
   Film,
   FolderOpen,
+  HelpCircle,
   ListChecks,
   Loader2,
   Pencil,
@@ -55,6 +56,7 @@ interface TopBarProps {
   onCancelAnalysis: () => void;
   onCancelProxy: () => void;
   onOpenSetupCheck: () => void;
+  onOpenTour: () => void;
   onOpenReview: () => void;
   onOpenHighlights: () => void;
   onOpenExport: () => void;
@@ -97,6 +99,7 @@ export function TopBar({
   onCancelAnalysis,
   onCancelProxy,
   onOpenSetupCheck,
+  onOpenTour,
   onOpenReview,
   onOpenHighlights,
   onOpenExport,
@@ -179,7 +182,7 @@ export function TopBar({
           </div>
           <div className="leading-tight hidden sm:block">
             <div className="text-xs font-bold tracking-wide text-slate-100 flex items-center gap-1.5">
-              TAFELCUT <span className="text-[10px] px-1 py-0.2 rounded bg-sky-500/20 text-sky-300 font-mono">v0.8</span>
+              TAFELCUT <span className="text-[10px] px-1 py-0.2 rounded bg-sky-500/20 text-sky-300 font-mono">v0.9</span>
             </div>
             <div className="text-[10px] text-slate-400 flex items-center gap-1 max-w-[200px]">
               {project ? (
@@ -235,6 +238,7 @@ export function TopBar({
 
         <button
           type="button"
+          data-tour="open-video"
           onClick={onOpenVideo}
           disabled={isLoadingMedia || isAnalyzing}
           title="Neue Let’s-Play-Aufnahme (MP4/MKV) laden"
@@ -327,6 +331,16 @@ export function TopBar({
 
         <button
           type="button"
+          onClick={onOpenTour}
+          title="Interaktive Kurztour durch alle Funktionen starten"
+          className="h-8 px-2 rounded bg-[#1a1f2b] hover:bg-[#252b3b] border border-[#2c3448] text-xs text-slate-300 hover:text-sky-200 flex items-center gap-1 transition-colors cursor-pointer"
+        >
+          <HelpCircle className="w-3.5 h-3.5 text-sky-400" />
+          <span className="hidden 2xl:inline">Tour</span>
+        </button>
+
+        <button
+          type="button"
           onClick={onOpenSetupCheck}
           title="Einstellungen, System-Check & KI-Modelle"
           className="h-8 px-2.5 rounded bg-[#1a1f2b] hover:bg-[#252b3b] border border-[#2c3448] text-xs text-slate-200 flex items-center gap-1.5 transition-colors cursor-pointer"
@@ -345,7 +359,7 @@ export function TopBar({
         </button>
 
         {!isAnalyzing ? (
-          <div className="flex items-center gap-1.5">
+          <div data-tour="ai-analysis" className="flex items-center gap-1.5">
             <button
               type="button"
               onClick={onStartAnalysis}
@@ -534,6 +548,7 @@ export function TopBar({
 
         <button
           type="button"
+          data-tour="review-cuts"
           onClick={onOpenReview}
           disabled={!project || project.cuts.length === 0 || isLoadingMedia}
           title="Schnitt-Prüf-Modus öffnen (schnell alle Off-Topics & unsicheren Schnitte prüfen)"
@@ -554,6 +569,7 @@ export function TopBar({
 
         <button
           type="button"
+          data-tour="highlights-btn"
           onClick={onOpenHighlights}
           disabled={!project || isLoadingMedia}
           title="Automatisches Highlight-Video (Quer- & Hochformat, ≤ 60s)"
@@ -570,6 +586,7 @@ export function TopBar({
 
         <button
           type="button"
+          data-tour="export-btn"
           onClick={onOpenExport}
           disabled={!project || isLoadingMedia}
           className="h-8 px-3.5 rounded bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-xs font-semibold text-white flex items-center gap-1.5 shadow-sm shadow-emerald-950/60 transition-colors cursor-pointer"

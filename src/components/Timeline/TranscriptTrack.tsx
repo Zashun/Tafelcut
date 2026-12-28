@@ -1,4 +1,8 @@
 import type { TranscriptSegment } from '../../types/project';
+import {
+  sourceToCompact,
+  type CompactTimelineLayout,
+} from '../../utils/rippleTimeline';
 
 interface TranscriptTrackProps {
   transcript: TranscriptSegment[];
@@ -6,6 +10,8 @@ interface TranscriptTrackProps {
   scrollLeft: number;
   viewportWidth: number;
   playheadSec: number;
+  viewMode: 'compact' | 'source';
+  compactLayout?: CompactTimelineLayout;
   onSeek: (sec: number) => void;
 }
 
@@ -15,24 +21,49 @@ export function TranscriptTrack({
   scrollLeft,
   viewportWidth,
   playheadSec,
+  viewMode,
+  compactLayout,
   onSeek,
 }: TranscriptTrackProps) {
-  const startVisibleSec = Math.max(0, (scrollLeft - 200) / zoomPxPerSec);
-  const endVisibleSec = (scrollLeft + viewportWidth + 200) / zoomPxPerSec;
-
-  const visibleSegments = transcript.filter(
-    (seg) => seg.end >= startVisibleSec && seg.start <= endVisibleSec
-  );
-
+  const startVisiblePx = Math.max(0, scrollLeft - 220);
+  const endVisiblePx = scrollLeft + viewportWidth + 220;
   const showWordChips = zoomPxPerSec >= 18;
 
-  return (
-    <div className="relative h-12 w-full bg-[#0f1218] overflow-hidden">
-      {visibleSegments.map((seg) => {
-        const left = seg.start * zoomPxPerSec;
-        const width = Math.max(28, (seg.end - seg.start) * zoomPxPerSec);
-        const isActive = playheadSec >= seg.start && playheadSec <= seg.end;
+  const items: Array<{ seg: TranscriptSegment; left: number; width: number }> = [];
 
+  if (viewMode === 'compact' && compactLayout) {
+    const visStartCompact = startVisiblePx / zoomPxPerSec;
+    const visEndCompact = endVisiblePx / zoomPxPerSec;
+
+    for (const seg of transcript) {
+      const cStart = sourceToCompact(seg.start, compactLayout);
+      const cEnd = sourceToCompact(seg.end, compactLayout);
+      // Skip segments that were completely cut out in compact view
+      if (cEnd - cStart < 0.08) continue;
+      if (cEnd < visStartCompact || cStart > visEndCompact) continue;
+      items.push({
+        seg,
+        left: cStart * zoomPxPerSec,
+        width: Math.max(26, (cEnd - cStart) * zoomPxPerSec),
+      });
+    }
+  } else {
+    const startSec = startVisiblePx / zoomPxPerSec;
+    const endSec = endVisiblePx / zoomPxPerSec;
+    for (const seg of transcript) {
+      if (seg.end < startSec || seg.start > endSec) continue;
+      items.push({
+        seg,
+        left: seg.start * zoomPxPerSec,
+        width: Math.max(28, (seg.end - seg.start) * zoomPxPerSec),
+      });
+    }
+  }
+
+  return (
+    <div className="relative h-11 w-full bg-[#0d1017] overflow-hidden">
+      {items.map(({ seg, left, width }) => {
+        const isActive = playheadSec >= seg.start && playheadSec <= seg.end;
         return (
           <div
             key={seg.id}
@@ -42,10 +73,10 @@ export function TranscriptTrack({
             }}
             title={`${seg.text} (${seg.rmsDb.toFixed(1)} dBFS)`}
             style={{ left, width }}
-            className={`absolute top-1.5 h-9 rounded px-1.5 py-0.5 text-[10px] leading-tight overflow-hidden border transition-colors cursor-pointer ${
+            className={`absolute top-1.5 h-8 rounded px-1.5 py-0.5 text-[10px] leading-tight overflow-hidden border transition-colors cursor-pointer ${
               isActive
                 ? 'bg-sky-500/20 border-sky-400/60 text-sky-100'
-                : 'bg-[#171c27] border-[#293145] text-slate-300 hover:border-slate-500'
+                : 'bg-[#151a25] border-[#262f42] text-slate-300 hover:border-slate-500'
             }`}
           >
             {showWordChips && seg.words.length > 0 ? (
@@ -69,7 +100,7 @@ export function TranscriptTrack({
                 })}
               </div>
             ) : (
-              <div className="truncate leading-7">{seg.text}</div>
+              <div className="truncate leading-6">{seg.text}</div>
             )}
           </div>
         );

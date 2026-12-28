@@ -81,3 +81,34 @@
     rgba(13, 15, 20, 0.72) 10px
   );
 }
+
+/* Thick, easy-to-grab NLE horizontal timeline scrollbar */
+.timeline-scrollbar {
+  scrollbar-width: auto;
+  scrollbar-color: #4b5a7a #0b0e14;
+}
+
+.timeline-scrollbar::-webkit-scrollbar {
+  width: 12px;
+  height: 15px;
+}
+
+.timeline-scrollbar::-webkit-scrollbar-track {
+  background: #0b0e14;
+  border-top: 1px solid #1e2536;
+}
+
+.timeline-scrollbar::-webkit-scrollbar-thumb {
+  background: #475575;
+  border-radius: 7px;
+  border: 2px solid #0b0e14;
+  min-width: 48px;
+}
+
+.timeline-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: #38bdf8;
+}
+
+.timeline-scrollbar::-webkit-scrollbar-thumb:active {
+  background: #0ea5e9;
+}
