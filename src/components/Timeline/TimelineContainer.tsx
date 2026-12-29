@@ -169,28 +169,36 @@ export function TimelineContainer({
     [project.cuts]
   );
 
+  const inactiveCuts = useMemo(
+    () => project.cuts.filter((c) => !c.enabled && !c.collapsedByPadding),
+    [project.cuts]
+  );
+
   const displayDurationSec =
     viewMode === 'compact' ? compactLayout.netDurationSec : project.durationSec;
 
-  // Keep total DOM width safely inside WebView2/Chromium GPU compositor limits (<= 120k px)
-  // so dragging the zoom slider on 4h+ recordings NEVER crashes the GPU compositor to a black screen.
+  // True NLE Virtual Viewport: DOM never exceeds viewportWidth (~1600 px), so we can safely
+  // zoom up to 35 px/s even on 6h+ recordings without EVER crashing WebView2's GPU compositor!
   const minSafeZoom = Math.min(
     0.15,
     Math.max(0.03, (viewportWidth - 60) / Math.max(1, displayDurationSec))
   );
-  const maxSafeZoom = Math.min(
-    35,
-    Math.max(4, 120_000 / Math.max(1, displayDurationSec))
-  );
+  const maxSafeZoom = 35;
   const effectiveZoom = Math.max(minSafeZoom, Math.min(maxSafeZoom, zoomPxPerSec));
 
-  const timelineWidthPx = Math.max(
+  const totalContentWidthPx = Math.max(
     viewportWidth,
     Math.ceil(displayDurationSec * effectiveZoom) + 140
   );
+  const maxScrollLeft = Math.max(0, totalContentWidthPx - viewportWidth);
+  const clampedScrollLeft = Math.max(0, Math.min(maxScrollLeft, scrollLeft));
 
-  const visLeft = scrollLeft - 180;
-  const visRight = scrollLeft + viewportWidth + 180;
+  const visLeft = clampedScrollLeft - 180;
+  const visRight = clampedScrollLeft + viewportWidth + 180;
+
+  const setVirtualScrollLeft = (next: number) => {
+    setScrollLeft(Math.max(0, Math.min(maxScrollLeft, next)));
+  };
 
   // Logarithmic slider helpers (0..100 -> minSafeZoom..maxSafeZoom) for smooth zooming at any duration
   const zoomToSlider = (z: number): number => {
@@ -214,15 +222,14 @@ export function TimelineContainer({
       const anchorX =
         anchorClientX !== undefined
           ? Math.max(0, Math.min(el.clientWidth, anchorClientX - rect.left))
-          : Math.max(
-              0,
-              Math.min(el.clientWidth, timeToX(playheadSec) - el.scrollLeft)
-            );
-      const timeAtAnchor = (el.scrollLeft + anchorX) / effectiveZoom;
+          : Math.max(0, Math.min(el.clientWidth, timeToX(playheadSec) - clampedScrollLeft));
+      const timeAtAnchor = (clampedScrollLeft + anchorX) / effectiveZoom;
+      const nextMaxScroll = Math.max(
+        0,
+        Math.ceil(displayDurationSec * nextZoom) + 140 - viewportWidth
+      );
       onSetZoom(nextZoom);
-      requestAnimationFrame(() => {
-        el.scrollLeft = Math.max(0, timeAtAnchor * nextZoom - anchorX);
-      });
+      setScrollLeft(Math.max(0, Math.min(nextMaxScroll, timeAtAnchor * nextZoom - anchorX)));
     } else {
       onSetZoom(nextZoom);
     }
@@ -272,20 +279,19 @@ export function TimelineContainer({
 
   // Keep playhead in view when playing
   useEffect(() => {
-    const el = scrollContainerRef.current;
-    if (!el || dragState) return;
+    if (dragState) return;
     const x = timeToX(playheadSec);
-    if (x > el.scrollLeft + el.clientWidth - 40) {
-      el.scrollLeft = Math.max(0, x - el.clientWidth * 0.25);
-    } else if (x < el.scrollLeft) {
-      el.scrollLeft = Math.max(0, x - el.clientWidth * 0.25);
+    if (x > clampedScrollLeft + viewportWidth - 40) {
+      setVirtualScrollLeft(x - viewportWidth * 0.25);
+    } else if (x < clampedScrollLeft) {
+      setVirtualScrollLeft(x - viewportWidth * 0.25);
     }
-  }, [playheadSec, zoomPxPerSec, dragState, viewMode]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [playheadSec, effectiveZoom, dragState, viewMode]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const snapSourceTime = (sec: number): number => {
     const clamped = Math.max(0, Math.min(project.durationSec, sec));
     if (!snapEnabled) return clamped;
-    const thresholdSec = 8 / zoomPxPerSec;
+    const thresholdSec = 8 / effectiveZoom;
     const candidates: number[] = [playheadSec];
     for (const c of project.cuts) candidates.push(c.start, c.end);
     for (const rz of project.redZones) candidates.push(rz.start, rz.end);
@@ -307,7 +313,7 @@ export function TimelineContainer({
     const el = scrollContainerRef.current;
     if (!el) return 0;
     const rect = el.getBoundingClientRect();
-    const x = clientX - rect.left + el.scrollLeft;
+    const x = clientX - rect.left + clampedScrollLeft;
     return xToSourceTime(x);
   };
 
@@ -466,41 +472,53 @@ export function TimelineContainer({
     zoomPxPerSec,
   ]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Keep latest zoom handler in a ref for native non-passive wheel listener (Ctrl+Wheel!)
+  // Keep latest zoom & virtual scroll state in a ref for native non-passive wheel listener
   const wheelStateRef = useRef({
     effectiveZoom,
     minSafeZoom,
     maxSafeZoom,
+    clampedScrollLeft,
+    maxScrollLeft,
+    displayDurationSec,
+    viewportWidth,
     onSetZoom,
   });
-  wheelStateRef.current = { effectiveZoom, minSafeZoom, maxSafeZoom, onSetZoom };
+  wheelStateRef.current = {
+    effectiveZoom,
+    minSafeZoom,
+    maxSafeZoom,
+    clampedScrollLeft,
+    maxScrollLeft,
+    displayDurationSec,
+    viewportWidth,
+    onSetZoom,
+  };
 
-  // Native non-passive wheel listener so Ctrl+Wheel reliably overrides WebView2 browser zoom!
+  // Native non-passive wheel listener:
+  // - Ctrl/Alt + Wheel zooms smoothly on the mouse cursor
+  // - Plain Wheel ONLY scrolls horizontally (never vertically at the same time!)
   useEffect(() => {
     const el = scrollContainerRef.current;
     if (!el) return;
     const onNativeWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const s = wheelStateRef.current;
       if (e.ctrlKey || e.metaKey || e.altKey) {
-        e.preventDefault();
-        e.stopPropagation();
-        const {
-          effectiveZoom: curZoom,
-          minSafeZoom: minZ,
-          maxSafeZoom: maxZ,
-          onSetZoom: setZ,
-        } = wheelStateRef.current;
         const factor = e.deltaY < 0 ? 1.25 : 0.8;
-        const nextZoom = Math.max(minZ, Math.min(maxZ, curZoom * factor));
+        const nextZoom = Math.max(s.minSafeZoom, Math.min(s.maxSafeZoom, s.effectiveZoom * factor));
         const rect = el.getBoundingClientRect();
         const mouseX = e.clientX - rect.left;
-        const timeAtMouse = (el.scrollLeft + mouseX) / curZoom;
-        setZ(nextZoom);
-        requestAnimationFrame(() => {
-          el.scrollLeft = Math.max(0, timeAtMouse * nextZoom - mouseX);
-        });
-      } else if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
-        e.preventDefault();
-        el.scrollLeft += e.deltaY;
+        const timeAtMouse = (s.clampedScrollLeft + mouseX) / s.effectiveZoom;
+        const nextMax = Math.max(
+          0,
+          Math.ceil(s.displayDurationSec * nextZoom) + 140 - s.viewportWidth
+        );
+        s.onSetZoom(nextZoom);
+        setScrollLeft(Math.max(0, Math.min(nextMax, timeAtMouse * nextZoom - mouseX)));
+      } else {
+        const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+        setScrollLeft((prev) => Math.max(0, Math.min(s.maxScrollLeft, prev + delta * 1.2)));
       }
     };
     el.addEventListener('wheel', onNativeWheel, { passive: false });
@@ -514,10 +532,13 @@ export function TimelineContainer({
     const niceSteps = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800];
     const stepSec = niceSteps.find((s) => s >= rawStepSec) ?? 1800;
 
-    const firstVisibleSec = Math.max(0, Math.floor(scrollLeft / effectiveZoom / stepSec) * stepSec);
+    const firstVisibleSec = Math.max(
+      0,
+      Math.floor(clampedScrollLeft / effectiveZoom / stepSec) * stepSec
+    );
     const lastVisibleSec = Math.min(
       displayDurationSec,
-      Math.ceil((scrollLeft + viewportWidth) / effectiveZoom) + stepSec
+      Math.ceil((clampedScrollLeft + viewportWidth) / effectiveZoom) + stepSec
     );
 
     const ticks: number[] = [];
@@ -525,7 +546,7 @@ export function TimelineContainer({
       ticks.push(t);
     }
     return ticks;
-  }, [displayDurationSec, scrollLeft, viewportWidth, effectiveZoom]);
+  }, [displayDurationSec, clampedScrollLeft, viewportWidth, effectiveZoom]);
 
   const handleTrackCanvasClick = (
     e: React.MouseEvent,
@@ -785,7 +806,7 @@ export function TimelineContainer({
                   (viewportWidth - 40) / Math.max(1, displayDurationSec)
                 );
                 onSetZoom(Math.min(maxSafeZoom, fitZoom));
-                if (scrollContainerRef.current) scrollContainerRef.current.scrollLeft = 0;
+                setScrollLeft(0);
               }}
               title="Gesamte Timeline einpassen"
               className="h-7 px-2 rounded bg-[#1a1f2b] hover:bg-[#252b3b] border border-[#2c3448] text-[11px] text-slate-300 flex items-center gap-1 cursor-pointer"
@@ -808,6 +829,17 @@ export function TimelineContainer({
             <span>{viewMode === 'compact' ? 'NETTO' : 'QUELLE'}</span>
             <span className="text-sky-300">{formatTimecodeShort(playheadSec)}</span>
           </div>
+
+          {/* Track 0 Header (Compact only): Inactive / Suggested Grey Cut Pins */}
+          {viewMode === 'compact' && (
+            <div className="h-8 border-b border-[#272e3f] px-2.5 flex items-center justify-between shrink-0 bg-[#11141d]">
+              <div className="flex items-center gap-1.5 text-slate-400 font-medium">
+                <span className="w-2 h-2 rounded-full bg-slate-500" />
+                <span>Vorgemerkt</span>
+              </div>
+              <span className="font-mono text-[10px] text-slate-500">{inactiveCuts.length}</span>
+            </div>
+          )}
 
           {/* Track 1 Header: Cut Pins (Compact) or Cut Blocks (Source) */}
           <div className="h-10 border-b border-[#272e3f] px-2.5 flex items-center justify-between shrink-0">
@@ -878,129 +910,190 @@ export function TimelineContainer({
           </div>
         </div>
 
-        {/* Scrollable Multi-Track Canvas with Thick Grab-Friendly Scrollbar */}
-        <div
-          ref={scrollContainerRef}
-          onScroll={(e) => setScrollLeft(e.currentTarget.scrollLeft)}
-          onMouseMove={(e) => {
-            if (!dragState) {
-              setHoverSec(clientXToSourceTime(e.clientX));
-            }
-          }}
-          onMouseLeave={() => setHoverSec(null)}
-          className="flex-1 overflow-x-auto overflow-y-auto relative bg-[#0c0f15] timeline-scrollbar"
-        >
-          <div style={{ width: timelineWidthPx }} className="relative min-h-full">
-            {/* Time Ruler */}
-            <div
-              onMouseDown={(e) => {
-                onPlayheadChange(clientXToSourceTime(e.clientX));
-                setDragState({ kind: 'scrub' });
-              }}
-              className="h-7 bg-[#151923] border-b border-[#272e3f] relative cursor-ew-resize"
-            >
-              {rulerTicks.map((t) => (
-                <div
-                  key={t}
-                  style={{ left: t * effectiveZoom }}
-                  className="absolute top-0 bottom-0 border-l border-[#2c3448] pl-1 text-[10px] font-mono text-slate-400 flex items-center pointer-events-none"
-                >
-                  {formatTimecodeShort(t)}
-                </div>
-              ))}
-            </div>
-
-            {/* TRACK 1: Cut Pins (Compact CapCut Mode) OR Classic Cut Blocks (Source Mode) */}
-            {viewMode === 'compact' ? (
+        {/* Virtual Multi-Track Viewport (NEVER wider than viewportWidth -> zero WebView2 GPU blackscreens!) */}
+        <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden bg-[#0c0f15]">
+          <div
+            ref={scrollContainerRef}
+            onMouseMove={(e) => {
+              if (!dragState) {
+                setHoverSec(clientXToSourceTime(e.clientX));
+              }
+            }}
+            onMouseLeave={() => setHoverSec(null)}
+            className="flex-1 overflow-hidden relative bg-[#0c0f15]"
+          >
+            <div className="relative w-full h-full overflow-hidden">
+              {/* Time Ruler */}
               <div
-                onMouseDown={(e) => handleTrackCanvasClick(e, 'cuts')}
-                className="h-10 border-b border-[#272e3f] relative bg-[#12151f]"
+                onMouseDown={(e) => {
+                  onPlayheadChange(clientXToSourceTime(e.clientX));
+                  setDragState({ kind: 'scrub' });
+                }}
+                className="h-7 bg-[#151923] border-b border-[#272e3f] relative cursor-ew-resize overflow-hidden"
               >
-                {compactLayout.pins.map((pin) => {
-                  const x = pin.compactTime * effectiveZoom;
-                  if (x < visLeft || x > visRight) return null;
-                  const isSel = selectedEntity?.type === 'cut' && selectedEntity.id === pin.cut.id;
-                  const isHovered = hoveredPinId === pin.id;
-                  return (
-                    <div
-                      key={pin.id}
-                      style={{ left: x }}
-                      className="absolute top-0 bottom-0 -translate-x-1/2 flex flex-col items-center justify-center z-20"
-                    >
+                {rulerTicks.map((t) => (
+                  <div
+                    key={t}
+                    style={{ left: t * effectiveZoom - clampedScrollLeft }}
+                    className="absolute top-0 bottom-0 border-l border-[#2c3448] pl-1 text-[10px] font-mono text-slate-400 flex items-center pointer-events-none"
+                  >
+                    {formatTimecodeShort(t)}
+                  </div>
+                ))}
+              </div>
+
+              {/* TRACK 0 (Compact Mode only): Inactive / Suggested Grey Cut Pins */}
+              {viewMode === 'compact' && (
+                <div
+                  onMouseDown={(e) => handleTrackCanvasClick(e, 'cuts')}
+                  className="h-8 border-b border-[#272e3f] relative bg-[#10131b] overflow-hidden"
+                >
+                  {inactiveCuts.map((cut) => {
+                    const worldX =
+                      sourceToCompact((cut.start + cut.end) / 2, compactLayout) * effectiveZoom;
+                    if (worldX < visLeft || worldX > visRight) return null;
+                    const x = worldX - clampedScrollLeft;
+                    const dur = Math.max(0, cut.end - cut.start);
+                    const isSel = selectedEntity?.type === 'cut' && selectedEntity.id === cut.id;
+                    return (
+                      <div
+                        key={`inact-${cut.id}`}
+                        style={{ left: x }}
+                        className="absolute top-0 bottom-0 -translate-x-1/2 flex items-center z-20"
+                      >
+                        <div
+                          onMouseDown={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSelectEntity({ type: 'cut', id: cut.id });
+                            onPlayheadChange(Math.max(0, cut.start - 2));
+                          }}
+                          onDoubleClick={(e) => {
+                            e.stopPropagation();
+                            onUpdateCut(cut.id, { enabled: true, reviewed: true }, true);
+                          }}
+                          title={`Vorgemerkt (inaktiv): ${CATEGORY_LABELS[cut.category]} (-${dur.toFixed(1)}s)\n${cut.reason}\nKlick: Prüfen · Klick auf + oder Doppelklick: Aktivieren`}
+                          className={`pl-1.5 pr-1 h-5 rounded-full border text-[10px] font-mono whitespace-nowrap flex items-center gap-1 cursor-pointer ${
+                            isSel
+                              ? 'bg-slate-400 border-white text-slate-950 font-semibold z-30'
+                              : 'bg-slate-700/65 hover:bg-slate-600/80 border-slate-500/80 text-slate-200'
+                          }`}
+                        >
+                          <span className="w-1.5 h-1.5 rounded-full bg-slate-300 shrink-0" />
+                          <span>{dur.toFixed(1)}s</span>
+                          <button
+                            type="button"
+                            onMouseDown={(e) => e.stopPropagation()}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onUpdateCut(cut.id, { enabled: true, reviewed: true }, true);
+                            }}
+                            title="Schnitt aktivieren (rausschneiden)"
+                            className="ml-0.5 w-3.5 h-3.5 rounded-full bg-emerald-500/25 hover:bg-emerald-500 text-emerald-200 hover:text-slate-950 flex items-center justify-center text-[10px] font-bold leading-none cursor-pointer"
+                          >
+                            +
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* TRACK 1: Active Cut Pins (Compact CapCut Mode) OR Classic Cut Blocks (Source Mode) */}
+              {viewMode === 'compact' ? (
+                <div
+                  onMouseDown={(e) => handleTrackCanvasClick(e, 'cuts')}
+                  className="h-10 border-b border-[#272e3f] relative bg-[#12151f] overflow-hidden"
+                >
+                  {compactLayout.pins.map((pin) => {
+                    const worldX = pin.compactTime * effectiveZoom;
+                    if (worldX < visLeft || worldX > visRight) return null;
+                    const x = worldX - clampedScrollLeft;
+                    const isSel = selectedEntity?.type === 'cut' && selectedEntity.id === pin.cut.id;
+                    const isHovered = hoveredPinId === pin.id;
+                    return (
+                      <div
+                        key={pin.id}
+                        style={{ left: x }}
+                        className="absolute top-0 bottom-0 -translate-x-1/2 flex flex-col items-center justify-center z-20"
+                      >
+                        <button
+                          type="button"
+                          onMouseDown={(e) => e.stopPropagation()}
+                          onMouseEnter={() => setHoveredPinId(pin.id)}
+                          onMouseLeave={() => setHoveredPinId(null)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSelectEntity({ type: 'cut', id: pin.cut.id });
+                            onPlayheadChange(Math.max(0, pin.sourceStart - 2));
+                          }}
+                          onDoubleClick={(e) => {
+                            e.stopPropagation();
+                            setViewMode('source');
+                            onSelectEntity({ type: 'cut', id: pin.cut.id });
+                            onPlayheadChange(pin.sourceStart);
+                          }}
+                          title={`${CATEGORY_LABELS[pin.cut.category]} (-${pin.duration.toFixed(1)}s): ${pin.cut.reason}\nDoppelklick: In Vollansicht aufklappen`}
+                          className={`px-1.5 h-6 rounded-full border text-[10px] font-mono whitespace-nowrap flex items-center gap-1 cursor-pointer ${
+                            isSel
+                              ? 'bg-rose-500 border-white text-white z-30'
+                              : isHovered
+                                ? 'bg-rose-500/90 border-rose-200 text-white z-30'
+                                : pin.cut.source === 'manual'
+                                  ? 'bg-orange-500/25 border-orange-400/75 text-orange-200'
+                                  : 'bg-rose-500/25 border-rose-400/70 text-rose-200'
+                          }`}
+                        >
+                          <span className="w-1.5 h-1.5 rounded-full bg-current shrink-0" />
+                          <span>-{pin.duration.toFixed(1)}s</span>
+                          {(isSel || isHovered || effectiveZoom >= 3) && (
+                            <span className="max-w-[90px] truncate font-sans opacity-90">
+                              {CATEGORY_LABELS[pin.cut.category].split(' ')[0]}
+                            </span>
+                          )}
+                        </button>
+                        <div className="w-0.5 flex-1 bg-rose-500/80 pointer-events-none" />
+                      </div>
+                    );
+                  })}
+
+                  {/* Conscious Merge Buttons (🔗) between close adjacent cuts */}
+                  {mergeablePairs.map(({ left, right, gapSec }) => {
+                    const worldMidX =
+                      sourceToCompact((left.end + right.start) / 2, compactLayout) * effectiveZoom;
+                    if (worldMidX < visLeft || worldMidX > visRight) return null;
+                    const midX = worldMidX - clampedScrollLeft;
+                    return (
                       <button
+                        key={`merge-${left.id}-${right.id}`}
                         type="button"
                         onMouseDown={(e) => e.stopPropagation()}
-                        onMouseEnter={() => setHoveredPinId(pin.id)}
-                        onMouseLeave={() => setHoveredPinId(null)}
                         onClick={(e) => {
                           e.stopPropagation();
-                          onSelectEntity({ type: 'cut', id: pin.cut.id });
-                          onPlayheadChange(Math.max(0, pin.sourceStart - 2));
+                          onMergeCuts(left.id, right.id);
                         }}
-                        onDoubleClick={(e) => {
-                          e.stopPropagation();
-                          setViewMode('source');
-                          onSelectEntity({ type: 'cut', id: pin.cut.id });
-                          onPlayheadChange(pin.sourceStart);
-                        }}
-                        title={`${CATEGORY_LABELS[pin.cut.category]} (-${pin.duration.toFixed(1)}s): ${pin.cut.reason}\nDoppelklick: In Vollansicht aufklappen`}
-                        className={`px-1.5 h-6 rounded-full border text-[10px] font-mono whitespace-nowrap flex items-center gap-1 cursor-pointer ${
-                          isSel
-                            ? 'bg-rose-500 border-white text-white z-30'
-                            : isHovered
-                              ? 'bg-rose-500/90 border-rose-200 text-white z-30'
-                              : pin.cut.source === 'manual'
-                                ? 'bg-orange-500/25 border-orange-400/75 text-orange-200'
-                                : 'bg-rose-500/25 border-rose-400/70 text-rose-200'
-                        }`}
+                        title={`Beide Schnitte bewusst verbinden (${gapSec.toFixed(2)}s Lücke dazwischen)`}
+                        style={{ left: midX }}
+                        className="absolute bottom-0.5 -translate-x-1/2 z-30 h-4 px-1 rounded bg-sky-500 hover:bg-sky-400 text-slate-950 text-[9px] font-bold flex items-center gap-0.5 cursor-pointer"
                       >
-                        <span className="w-1.5 h-1.5 rounded-full bg-current shrink-0" />
-                        <span>-{pin.duration.toFixed(1)}s</span>
-                        {(isSel || isHovered || effectiveZoom >= 3) && (
-                          <span className="max-w-[90px] truncate font-sans opacity-90">
-                            {CATEGORY_LABELS[pin.cut.category].split(' ')[0]}
-                          </span>
-                        )}
+                        <Link2 className="w-2.5 h-2.5" />
                       </button>
-                      <div className="w-0.5 flex-1 bg-rose-500/80 pointer-events-none" />
-                    </div>
-                  );
-                })}
-
-                {/* Conscious Merge Buttons (🔗) between close adjacent cuts */}
-                {mergeablePairs.map(({ left, right, gapSec }) => {
-                  const midX =
-                    sourceToCompact((left.end + right.start) / 2, compactLayout) * effectiveZoom;
-                  if (midX < visLeft || midX > visRight) return null;
-                  return (
-                    <button
-                      key={`merge-${left.id}-${right.id}`}
-                      type="button"
-                      onMouseDown={(e) => e.stopPropagation()}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onMergeCuts(left.id, right.id);
-                      }}
-                      title={`Beide Schnitte bewusst verbinden (${gapSec.toFixed(2)}s Lücke dazwischen)`}
-                      style={{ left: midX }}
-                      className="absolute bottom-0.5 -translate-x-1/2 z-30 h-4 px-1 rounded bg-sky-500 hover:bg-sky-400 text-slate-950 text-[9px] font-bold flex items-center gap-0.5 cursor-pointer"
-                    >
-                      <Link2 className="w-2.5 h-2.5" />
-                    </button>
-                  );
-                })}
-              </div>
-            ) : (
-              /* Classic Source Mode Cut Track (with strict No-Overlap drag!) */
-              <div
-                onMouseDown={(e) => handleTrackCanvasClick(e, 'cuts')}
-                className="h-10 border-b border-[#272e3f] relative bg-[#12151e]"
-              >
-                {project.cuts.map((cut) => {
-                  if (cut.collapsedByPadding) return null;
-                  const left = cut.start * effectiveZoom;
-                  const width = Math.max(8, (cut.end - cut.start) * effectiveZoom);
-                  if (left + width < visLeft || left > visRight) return null;
+                    );
+                  })}
+                </div>
+              ) : (
+                /* Classic Source Mode Cut Track (with strict No-Overlap drag!) */
+                <div
+                  onMouseDown={(e) => handleTrackCanvasClick(e, 'cuts')}
+                  className="h-10 border-b border-[#272e3f] relative bg-[#12151e] overflow-hidden"
+                >
+                  {project.cuts.map((cut) => {
+                    if (cut.collapsedByPadding) return null;
+                    const worldLeft = cut.start * effectiveZoom;
+                    const width = Math.max(8, (cut.end - cut.start) * effectiveZoom);
+                    if (worldLeft + width < visLeft || worldLeft > visRight) return null;
+                    const left = worldLeft - clampedScrollLeft;
                   const isSel = selectedEntity?.type === 'cut' && selectedEntity.id === cut.id;
                   const isProtected = effective.protectedCutIds.has(cut.id);
 
@@ -1076,8 +1169,9 @@ export function TimelineContainer({
 
                 {/* Conscious Merge Buttons (🔗) in Source Mode */}
                 {mergeablePairs.map(({ left, right, gapSec }) => {
-                  const midX = ((left.end + right.start) / 2) * effectiveZoom;
-                  if (midX < visLeft || midX > visRight) return null;
+                  const worldMidX = ((left.end + right.start) / 2) * effectiveZoom;
+                  if (worldMidX < visLeft || worldMidX > visRight) return null;
+                  const midX = worldMidX - clampedScrollLeft;
                   return (
                     <button
                       key={`merge-src-${left.id}-${right.id}`}
@@ -1102,7 +1196,7 @@ export function TimelineContainer({
             <div
               style={{ height: waveHeight }}
               onMouseDown={(e) => handleTrackCanvasClick(e, 'audio')}
-              className={`border-b border-[#272e3f] relative bg-[#0c1018] ${
+              className={`border-b border-[#272e3f] relative bg-[#0c1018] overflow-hidden ${
                 activeTool === 'razor' ? 'cursor-crosshair' : 'cursor-pointer'
               }`}
             >
@@ -1111,7 +1205,7 @@ export function TimelineContainer({
                 sampleRateHz={project.waveform.sampleRateHz}
                 durationSec={project.durationSec}
                 zoomPxPerSec={effectiveZoom}
-                scrollLeft={scrollLeft}
+                scrollLeft={clampedScrollLeft}
                 viewportWidth={viewportWidth}
                 height={waveHeight}
                 viewMode={viewMode}
@@ -1125,11 +1219,12 @@ export function TimelineContainer({
               {viewMode === 'compact' && (
                 <div className="absolute inset-0 pointer-events-none">
                   {compactLayout.clips.map((clip) => {
-                    const left = clip.compactStart * effectiveZoom;
+                    const worldLeft = clip.compactStart * effectiveZoom;
                     const width = Math.max(4, clip.duration * effectiveZoom);
-                    if (left + width < visLeft || left > visRight) {
+                    if (worldLeft + width < visLeft || worldLeft > visRight) {
                       return null;
                     }
+                    const left = worldLeft - clampedScrollLeft;
                     const leftPin = pinMaps.byEnd.get(Math.round(clip.sourceStart * 10));
                     const rightPin = pinMaps.byStart.get(Math.round(clip.sourceEnd * 10));
                     return (
@@ -1191,8 +1286,9 @@ export function TimelineContainer({
 
                   {/* Crisp vertical red seam lines connecting pins down through the clip track (virtualized) */}
                   {compactLayout.pins.map((pin) => {
-                    const x = pin.compactTime * effectiveZoom;
-                    if (x < visLeft || x > visRight) return null;
+                    const worldX = pin.compactTime * effectiveZoom;
+                    if (worldX < visLeft || worldX > visRight) return null;
+                    const x = worldX - clampedScrollLeft;
                     const isSel = selectedEntity?.type === 'cut' && selectedEntity.id === pin.cut.id;
                     return (
                       <div
@@ -1211,7 +1307,7 @@ export function TimelineContainer({
               {markInSec !== null && markOutSec !== null && Math.abs(markOutSec - markInSec) > 0.1 && (
                 <div
                   style={{
-                    left: Math.min(timeToX(markInSec), timeToX(markOutSec)),
+                    left: Math.min(timeToX(markInSec), timeToX(markOutSec)) - clampedScrollLeft,
                     width: Math.max(4, Math.abs(timeToX(markOutSec) - timeToX(markInSec))),
                   }}
                   className="absolute top-0 bottom-0 bg-orange-500/25 border-x-2 border-orange-400 pointer-events-none z-20"
@@ -1221,7 +1317,7 @@ export function TimelineContainer({
               {/* Razor anchor preview */}
               {razorAnchorSec !== null && (
                 <div
-                  style={{ left: timeToX(razorAnchorSec) }}
+                  style={{ left: timeToX(razorAnchorSec) - clampedScrollLeft }}
                   className="absolute top-0 bottom-0 w-0.5 bg-amber-400 pointer-events-none z-20"
                 />
               )}
@@ -1230,13 +1326,14 @@ export function TimelineContainer({
             {/* TRACK 3: Red Zones (Sperrzonen) */}
             <div
               onMouseDown={(e) => handleTrackCanvasClick(e, 'redzone')}
-              className="h-8 border-b border-[#272e3f] relative bg-[#10141c]"
+              className="h-8 border-b border-[#272e3f] relative bg-[#10141c] overflow-hidden"
             >
               {project.redZones.map((rz) => {
-                const left = timeToX(rz.start);
-                const right = timeToX(rz.end);
-                const width = Math.max(8, right - left);
-                if (left + width < visLeft || left > visRight) return null;
+                const worldLeft = timeToX(rz.start);
+                const worldRight = timeToX(rz.end);
+                const width = Math.max(8, worldRight - worldLeft);
+                if (worldLeft + width < visLeft || worldLeft > visRight) return null;
+                const left = worldLeft - clampedScrollLeft;
                 const isSel = selectedEntity?.type === 'redzone' && selectedEntity.id === rz.id;
                 return (
                   <div
@@ -1293,7 +1390,9 @@ export function TimelineContainer({
               {dragState?.kind === 'create_redzone' && (
                 <div
                   style={{
-                    left: Math.min(timeToX(dragState.anchorSec), timeToX(dragState.currentSec)),
+                    left:
+                      Math.min(timeToX(dragState.anchorSec), timeToX(dragState.currentSec)) -
+                      clampedScrollLeft,
                     width: Math.max(
                       4,
                       Math.abs(timeToX(dragState.currentSec) - timeToX(dragState.anchorSec))
@@ -1308,7 +1407,7 @@ export function TimelineContainer({
             <TranscriptTrack
               transcript={project.transcript}
               zoomPxPerSec={effectiveZoom}
-              scrollLeft={scrollLeft}
+              scrollLeft={clampedScrollLeft}
               viewportWidth={viewportWidth}
               playheadSec={playheadSec}
               viewMode={viewMode}
@@ -1318,8 +1417,9 @@ export function TimelineContainer({
 
             {/* Episode Split Lines */}
             {project.episodeSplits.map((ep) => {
-              const x = timeToX(ep.time);
-              if (x < visLeft || x > visRight) return null;
+              const worldX = timeToX(ep.time);
+              if (worldX < visLeft || worldX > visRight) return null;
+              const x = worldX - clampedScrollLeft;
               const isSel = selectedEntity?.type === 'episode' && selectedEntity.id === ep.id;
               return (
                 <div
@@ -1356,7 +1456,7 @@ export function TimelineContainer({
             {/* Magnetic Razor Hover Guide Line */}
             {activeTool === 'razor' && hoverX !== null && hoverSec !== null && (
               <div
-                style={{ left: hoverX }}
+                style={{ left: hoverX - clampedScrollLeft }}
                 className="absolute top-7 bottom-0 w-px bg-amber-400/90 pointer-events-none z-35"
               >
                 <div className="absolute -top-0.5 left-1 px-1.5 py-0.2 rounded bg-amber-500 text-slate-950 font-mono text-[9px] font-bold whitespace-nowrap flex items-center gap-0.5 shadow">
@@ -1367,13 +1467,73 @@ export function TimelineContainer({
             )}
 
             {/* Synchronized Playhead */}
-            <div
-              style={{ left: playheadX }}
-              className="absolute top-0 bottom-0 z-40 pointer-events-none"
-            >
-              <div className="w-3 h-3 -translate-x-1/2 bg-sky-400 rotate-45 -mt-1.5 shadow-[0_0_8px_rgba(56,189,248,0.85)]" />
-              <div className="w-0.5 h-full bg-sky-400 -translate-x-[1px] shadow-[0_0_6px_rgba(56,189,248,0.65)]" />
-            </div>
+            {playheadX >= visLeft && playheadX <= visRight && (
+              <div
+                style={{ left: playheadX - clampedScrollLeft }}
+                className="absolute top-0 bottom-0 z-40 pointer-events-none"
+              >
+                <div className="w-3 h-3 -translate-x-1/2 bg-sky-400 rotate-45 -mt-1.5" />
+                <div className="w-0.5 h-full bg-sky-400 -translate-x-[1px]" />
+              </div>
+            )}
+          </div>
+          </div>
+
+          {/* Dedicated 16px Virtual Horizontal Scrollbar (zero GPU overflow at any video length!) */}
+          <div
+            onMouseDown={(e) => {
+              if (maxScrollLeft <= 0) return;
+              const track = e.currentTarget;
+              const rect = track.getBoundingClientRect();
+              const thumbW = Math.max(
+                48,
+                Math.round((viewportWidth / Math.max(1, totalContentWidthPx)) * rect.width)
+              );
+              const usableTrack = Math.max(1, rect.width - thumbW);
+              const clickX = e.clientX - rect.left - thumbW / 2;
+              const nextRatio = Math.max(0, Math.min(1, clickX / usableTrack));
+              setVirtualScrollLeft(nextRatio * maxScrollLeft);
+            }}
+            className="h-4 shrink-0 bg-[#0b0e14] border-t border-[#272e3f] relative select-none cursor-pointer"
+          >
+            {maxScrollLeft > 0 ? (
+              (() => {
+                const trackW = Math.max(100, viewportWidth);
+                const thumbW = Math.max(
+                  48,
+                  Math.min(trackW, Math.round((viewportWidth / Math.max(1, totalContentWidthPx)) * trackW))
+                );
+                const usable = Math.max(1, trackW - thumbW);
+                const thumbLeft = Math.round((clampedScrollLeft / maxScrollLeft) * usable);
+                return (
+                  <div
+                    onMouseDown={(e) => {
+                      e.stopPropagation();
+                      const startX = e.clientX;
+                      const startScroll = clampedScrollLeft;
+                      const curMax = maxScrollLeft;
+                      const curUsable = usable;
+                      const onMove = (ev: MouseEvent) => {
+                        const dx = ev.clientX - startX;
+                        const next = startScroll + (dx / curUsable) * curMax;
+                        setScrollLeft(Math.max(0, Math.min(curMax, next)));
+                      };
+                      const onUp = () => {
+                        window.removeEventListener('mousemove', onMove);
+                        window.removeEventListener('mouseup', onUp);
+                      };
+                      window.addEventListener('mousemove', onMove);
+                      window.addEventListener('mouseup', onUp);
+                    }}
+                    style={{ left: thumbLeft, width: thumbW }}
+                    title="Ziehen zum horizontalen Scrollen durch die Timeline"
+                    className="absolute top-0.5 bottom-0.5 rounded-full bg-[#384664] hover:bg-sky-500 active:bg-sky-400 border border-[#52658e] transition-colors cursor-grab active:cursor-grabbing"
+                  />
+                );
+              })()
+            ) : (
+              <div className="absolute inset-x-1 top-1 bottom-1 rounded-full bg-[#1d2436]" />
+            )}
           </div>
         </div>
       </div>

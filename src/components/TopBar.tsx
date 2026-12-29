@@ -182,7 +182,7 @@ export function TopBar({
           </div>
           <div className="leading-tight hidden sm:block">
             <div className="text-xs font-bold tracking-wide text-slate-100 flex items-center gap-1.5">
-              TAFELCUT <span className="text-[10px] px-1 py-0.2 rounded bg-sky-500/20 text-sky-300 font-mono">v0.9.5</span>
+              TAFELCUT <span className="text-[10px] px-1 py-0.2 rounded bg-sky-500/20 text-sky-300 font-mono">v0.9.6</span>
             </div>
             <div className="text-[10px] text-slate-400 flex items-center gap-1 max-w-[200px]">
               {project ? (

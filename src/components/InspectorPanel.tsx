@@ -200,56 +200,135 @@ export function InspectorPanel({
             </div>
           ) : (
             <div className="space-y-3">
-              <div className="p-3 rounded-lg bg-[#1a1f2b] border border-[#272e3f] text-slate-300">
-                <div className="font-semibold text-slate-100 mb-1">Kein Element ausgewählt</div>
-                <p className="text-slate-400 leading-relaxed">
-                  Klicke in der Timeline auf einen roten/orangenen Schnitt-Block, eine grüne Red
-                  Zone oder eine violette Folgen-Trennlinie, um Details und Begründungen zu prüfen.
+              <div className="p-2.5 rounded-lg bg-[#1a1f2b] border border-[#272e3f] text-slate-300">
+                <div className="font-semibold text-slate-100 mb-0.5">Schnitt-Übersicht</div>
+                <p className="text-[11px] text-slate-400 leading-snug">
+                  Klicke auf einen Schnitt für KI-Begründung &amp; Details, oder schalte ihn direkt
+                  per Haken an/aus.
                 </p>
               </div>
-              <div className="space-y-1.5">
-                <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                  Schnellübersicht Schnitte ({project.cuts.length})
-                </div>
-                <div className="space-y-1 max-h-[420px] overflow-y-auto pr-1">
-                  {project.cuts.map((c) => (
+
+              {(() => {
+                const visibleCuts = project.cuts.filter((c) => !c.collapsedByPadding);
+                const activeCuts = visibleCuts.filter((c) => c.enabled);
+                const inactiveCuts = visibleCuts.filter((c) => !c.enabled);
+
+                const renderCutRow = (c: CutSegment) => (
+                  <div
+                    key={c.id}
+                    className={`w-full px-2 py-1.5 rounded border flex items-center justify-between gap-2 transition-colors ${
+                      c.enabled
+                        ? 'bg-[#1a1f2b]/80 hover:bg-[#252b3b] border-[#272e3f]'
+                        : 'bg-[#141720]/70 hover:bg-[#1e2330] border-[#222838] opacity-85'
+                    }`}
+                  >
                     <button
-                      key={c.id}
                       type="button"
                       onClick={() => {
                         onSelectEntity({ type: 'cut', id: c.id });
-                        onSeek(c.start);
+                        onSeek(Math.max(0, c.start - 2));
                       }}
-                      className="w-full text-left px-2.5 py-1.5 rounded bg-[#1a1f2b]/70 hover:bg-[#252b3b] border border-[#272e3f] flex items-center justify-between gap-2 cursor-pointer"
+                      className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer"
                     >
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span
-                          className={`w-2 h-2 rounded-full shrink-0 ${
-                            !c.enabled
-                              ? 'bg-slate-500'
-                              : c.source === 'manual'
-                                ? 'bg-orange-400'
-                                : 'bg-rose-500'
-                          }`}
+                      <span
+                        className={`w-2 h-2 rounded-full shrink-0 ${
+                          !c.enabled
+                            ? 'bg-slate-500'
+                            : c.source === 'manual'
+                              ? 'bg-orange-400'
+                              : 'bg-rose-500'
+                        }`}
+                      />
+                      <span className="font-mono text-[11px] text-slate-300 shrink-0">
+                        {formatTimecode(c.start)}
+                      </span>
+                      <span className="truncate text-slate-200">{CATEGORY_LABELS[c.category]}</span>
+                      {c.reviewed && (
+                        <CheckCircle2
+                          className="w-3 h-3 text-emerald-400 shrink-0"
+                          aria-label="Geprüft"
                         />
-                        <span className="font-mono text-[11px] text-slate-300">
-                          {formatTimecode(c.start)}
-                        </span>
-                        <span className="truncate text-slate-200">{CATEGORY_LABELS[c.category]}</span>
-                        {c.reviewed && (
-                          <CheckCircle2
-                            className="w-3 h-3 text-emerald-400 shrink-0"
-                            aria-label="Geprüft"
-                          />
-                        )}
-                      </div>
-                      <span className="font-mono text-[11px] text-rose-300 shrink-0">
+                      )}
+                    </button>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span
+                        className={`font-mono text-[11px] ${
+                          c.enabled ? 'text-rose-300' : 'text-slate-400'
+                        }`}
+                      >
                         -{(c.end - c.start).toFixed(1)}s
                       </span>
-                    </button>
-                  ))}
-                </div>
-              </div>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onUpdateCut(c.id, { enabled: !c.enabled, reviewed: true });
+                        }}
+                        title={
+                          c.enabled
+                            ? 'Schnitt deaktivieren (Stelle behalten)'
+                            : 'Vorgemerkten Schnitt aktivieren (rausschneiden)'
+                        }
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-medium border cursor-pointer ${
+                          c.enabled
+                            ? 'bg-rose-500/15 hover:bg-rose-500/30 border-rose-500/40 text-rose-200'
+                            : 'bg-slate-700/40 hover:bg-emerald-600/30 border-slate-600 hover:border-emerald-400/60 text-slate-300 hover:text-emerald-200'
+                        }`}
+                      >
+                        {c.enabled ? 'Aus' : 'An'}
+                      </button>
+                    </div>
+                  </div>
+                );
+
+                return (
+                  <div className="space-y-3">
+                    {/* Section 1: Active Cuts */}
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider">
+                        <span className="text-rose-300 flex items-center gap-1.5">
+                          <span className="w-2 h-2 rounded-full bg-rose-500" />
+                          Aktiviert ({activeCuts.length})
+                        </span>
+                        <span className="text-[10px] font-normal normal-case text-slate-500">
+                          wird geschnitten
+                        </span>
+                      </div>
+                      {activeCuts.length === 0 ? (
+                        <div className="text-[11px] text-slate-500 px-2 py-1.5 rounded bg-[#141720] border border-[#222838]">
+                          Keine aktiven Schnitte.
+                        </div>
+                      ) : (
+                        <div className="space-y-1 max-h-56 overflow-y-auto pr-1">
+                          {activeCuts.map(renderCutRow)}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Section 2: Inactive / Suggested Cuts */}
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider">
+                        <span className="text-slate-400 flex items-center gap-1.5">
+                          <span className="w-2 h-2 rounded-full bg-slate-500" />
+                          Deaktiviert / Vorgemerkt ({inactiveCuts.length})
+                        </span>
+                        <span className="text-[10px] font-normal normal-case text-slate-500">
+                          bleibt drin
+                        </span>
+                      </div>
+                      {inactiveCuts.length === 0 ? (
+                        <div className="text-[11px] text-slate-500 px-2 py-1.5 rounded bg-[#141720] border border-[#222838]">
+                          Keine vorgemerkten / deaktivierten Schnitte.
+                        </div>
+                      ) : (
+                        <div className="space-y-1 max-h-56 overflow-y-auto pr-1">
+                          {inactiveCuts.map(renderCutRow)}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
           )
         ) : (

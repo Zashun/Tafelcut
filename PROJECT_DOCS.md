@@ -232,6 +232,11 @@ python main.py --mode find-highlights --project-json <in.json> --output-json <ou
     - **Vollständige Viewport-Virtualisierung** für Schnitt-Pins, Seam-Lines, Cut-Blöcke, Merge-Buttons, Red Zones & Folgen-Marker + `O(1)` Pin-Map statt `O(N²)`.
     - **WebView2-GPU-Schutz:** Dynamisches Zoom-Limit (`timelineWidthPx <= 120.000 px`), logarithmischer Zoom-Slider (`0..100`) und Canvas-DPR-Begrenzung (`<= 1.5`) verhindern zuverlässig den WebView2-GPU-Compositor-Crash (schwarzes Fenster) bei langen 4h+-Aufnahmen.
     - **Natives `{ passive: false }` Wheel-Event:** `Strg + Mausrad` blockiert jetzt zuverlässig den Browser-Zoom und zoomt stattdessen flüssig auf den Mauszeiger in der Timeline.
+30. **Version 0.9.6 – Echter Virtueller NLE-Viewport (kein Scrollbar-Blackscreen mehr), graue „Vorgemerkt“-Spur, getrennte Schnitt-Übersicht & reines Horizontal-Scrollen (`TimelineContainer.tsx`, `WaveformCanvas.tsx`, `TranscriptTrack.tsx`, `InspectorPanel.tsx`):**
+    - **Virtueller Viewport + eigene 16-px-Scrollleiste:** Kein DOM-Container wird jemals breiter als `viewportWidth` (kein `position: sticky`-Canvas über 100.000+ px) → WebView2-GPU-Blackscreens am Ende der Scrollleiste sind physikalisch ausgeschlossen.
+    - **Reines Horizontal-Mausrad:** Mausrad über der Timeline scrollt ausschließlich links ↔ rechts (nie gleichzeitig hoch/runter); `Strg+Mausrad` zoomt auf den Mauszeiger.
+    - **Neue „Vorgemerkt“-Spur (graue Pins) über den roten Schnitt-Pins:** Zeigt alle deaktivierten/vorgemerkten Schnitte in der Kompakt-Ansicht mit 1-Klick-`+`-Aktivierung.
+    - **Inspektor-Übersicht unterteilt:** Klare Trennung zwischen **Aktiviert** und **Deaktiviert / Vorgemerkt** jeweils mit direktem An/Aus-Button.
 
 ---
 

@@ -43,7 +43,7 @@ export function TranscriptTrack({
       if (cEnd < visStartCompact || cStart > visEndCompact) continue;
       items.push({
         seg,
-        left: cStart * zoomPxPerSec,
+        left: cStart * zoomPxPerSec - scrollLeft,
         width: Math.max(26, (cEnd - cStart) * zoomPxPerSec),
       });
     }
@@ -54,7 +54,7 @@ export function TranscriptTrack({
       if (seg.end < startSec || seg.start > endSec) continue;
       items.push({
         seg,
-        left: seg.start * zoomPxPerSec,
+        left: seg.start * zoomPxPerSec - scrollLeft,
         width: Math.max(28, (seg.end - seg.start) * zoomPxPerSec),
       });
     }

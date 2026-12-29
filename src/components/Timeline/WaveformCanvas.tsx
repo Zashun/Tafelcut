@@ -189,8 +189,6 @@ export function WaveformCanvas({
       ref={canvasRef}
       className="block pointer-events-none"
       style={{
-        position: 'sticky',
-        left: 0,
         height,
       }}
     />
