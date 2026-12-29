@@ -172,20 +172,82 @@ export function TimelineContainer({
   const displayDurationSec =
     viewMode === 'compact' ? compactLayout.netDurationSec : project.durationSec;
 
+  // Keep total DOM width safely inside WebView2/Chromium GPU compositor limits (<= 120k px)
+  // so dragging the zoom slider on 4h+ recordings NEVER crashes the GPU compositor to a black screen.
+  const minSafeZoom = Math.min(
+    0.15,
+    Math.max(0.03, (viewportWidth - 60) / Math.max(1, displayDurationSec))
+  );
+  const maxSafeZoom = Math.min(
+    35,
+    Math.max(4, 120_000 / Math.max(1, displayDurationSec))
+  );
+  const effectiveZoom = Math.max(minSafeZoom, Math.min(maxSafeZoom, zoomPxPerSec));
+
   const timelineWidthPx = Math.max(
     viewportWidth,
-    Math.ceil(displayDurationSec * zoomPxPerSec) + 140
+    Math.ceil(displayDurationSec * effectiveZoom) + 140
   );
+
+  const visLeft = scrollLeft - 180;
+  const visRight = scrollLeft + viewportWidth + 180;
+
+  // Logarithmic slider helpers (0..100 -> minSafeZoom..maxSafeZoom) for smooth zooming at any duration
+  const zoomToSlider = (z: number): number => {
+    const ratio = maxSafeZoom / Math.max(0.001, minSafeZoom);
+    if (ratio <= 1.01) return 0;
+    const clamped = Math.max(minSafeZoom, Math.min(maxSafeZoom, z));
+    return Math.round((Math.log(clamped / minSafeZoom) / Math.log(ratio)) * 100);
+  };
+  const sliderToZoom = (val: number): number => {
+    const ratio = maxSafeZoom / Math.max(0.001, minSafeZoom);
+    const t = Math.max(0, Math.min(1, val / 100));
+    return minSafeZoom * Math.pow(ratio, t);
+  };
+
+  // Keep playhead roughly anchored in viewport when changing zoom via slider or +/- buttons
+  const applyZoomAnchored = (nextRaw: number, anchorClientX?: number) => {
+    const nextZoom = Math.max(minSafeZoom, Math.min(maxSafeZoom, nextRaw));
+    const el = scrollContainerRef.current;
+    if (el && effectiveZoom > 0) {
+      const rect = el.getBoundingClientRect();
+      const anchorX =
+        anchorClientX !== undefined
+          ? Math.max(0, Math.min(el.clientWidth, anchorClientX - rect.left))
+          : Math.max(
+              0,
+              Math.min(el.clientWidth, timeToX(playheadSec) - el.scrollLeft)
+            );
+      const timeAtAnchor = (el.scrollLeft + anchorX) / effectiveZoom;
+      onSetZoom(nextZoom);
+      requestAnimationFrame(() => {
+        el.scrollLeft = Math.max(0, timeAtAnchor * nextZoom - anchorX);
+      });
+    } else {
+      onSetZoom(nextZoom);
+    }
+  };
+
+  // Fast O(1) pin lookup maps for Ripple-Trim handles (avoids O(N^2) scan on 500+ clips)
+  const pinMaps = useMemo(() => {
+    const byEnd = new Map<number, (typeof compactLayout.pins)[number]>();
+    const byStart = new Map<number, (typeof compactLayout.pins)[number]>();
+    for (const p of compactLayout.pins) {
+      byEnd.set(Math.round(p.sourceEnd * 10), p);
+      byStart.set(Math.round(p.sourceStart * 10), p);
+    }
+    return { byEnd, byStart };
+  }, [compactLayout.pins]);
 
   const timeToX = (sourceSec: number): number => {
     if (viewMode === 'compact') {
-      return sourceToCompact(sourceSec, compactLayout) * zoomPxPerSec;
+      return sourceToCompact(sourceSec, compactLayout) * effectiveZoom;
     }
-    return sourceSec * zoomPxPerSec;
+    return sourceSec * effectiveZoom;
   };
 
   const xToSourceTime = (xPx: number): number => {
-    const t = Math.max(0, xPx / zoomPxPerSec);
+    const t = Math.max(0, xPx / effectiveZoom);
     if (viewMode === 'compact') {
       return compactToSource(t, compactLayout);
     }
@@ -404,37 +466,58 @@ export function TimelineContainer({
     zoomPxPerSec,
   ]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Mouse wheel: Ctrl+Wheel or Shift+Wheel zooms, plain wheel scrolls horizontally
-  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+  // Keep latest zoom handler in a ref for native non-passive wheel listener (Ctrl+Wheel!)
+  const wheelStateRef = useRef({
+    effectiveZoom,
+    minSafeZoom,
+    maxSafeZoom,
+    onSetZoom,
+  });
+  wheelStateRef.current = { effectiveZoom, minSafeZoom, maxSafeZoom, onSetZoom };
+
+  // Native non-passive wheel listener so Ctrl+Wheel reliably overrides WebView2 browser zoom!
+  useEffect(() => {
     const el = scrollContainerRef.current;
     if (!el) return;
-    if (e.ctrlKey || e.metaKey || e.altKey) {
-      e.preventDefault();
-      const factor = e.deltaY < 0 ? 1.25 : 0.8;
-      const nextZoom = Math.max(0.15, Math.min(45, zoomPxPerSec * factor));
-      const rect = el.getBoundingClientRect();
-      const mouseX = e.clientX - rect.left;
-      const timeAtMouse = (el.scrollLeft + mouseX) / zoomPxPerSec;
-      onSetZoom(nextZoom);
-      requestAnimationFrame(() => {
-        el.scrollLeft = Math.max(0, timeAtMouse * nextZoom - mouseX);
-      });
-    } else {
-      el.scrollLeft += e.deltaY !== 0 ? e.deltaY : e.deltaX;
-    }
-  };
+    const onNativeWheel = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        const {
+          effectiveZoom: curZoom,
+          minSafeZoom: minZ,
+          maxSafeZoom: maxZ,
+          onSetZoom: setZ,
+        } = wheelStateRef.current;
+        const factor = e.deltaY < 0 ? 1.25 : 0.8;
+        const nextZoom = Math.max(minZ, Math.min(maxZ, curZoom * factor));
+        const rect = el.getBoundingClientRect();
+        const mouseX = e.clientX - rect.left;
+        const timeAtMouse = (el.scrollLeft + mouseX) / curZoom;
+        setZ(nextZoom);
+        requestAnimationFrame(() => {
+          el.scrollLeft = Math.max(0, timeAtMouse * nextZoom - mouseX);
+        });
+      } else if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+        e.preventDefault();
+        el.scrollLeft += e.deltaY;
+      }
+    };
+    el.addEventListener('wheel', onNativeWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onNativeWheel);
+  }, []);
 
   // Time ruler tick intervals
   const rulerTicks = useMemo(() => {
     const minPxBetweenTicks = 84;
-    const rawStepSec = minPxBetweenTicks / zoomPxPerSec;
+    const rawStepSec = minPxBetweenTicks / effectiveZoom;
     const niceSteps = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800];
     const stepSec = niceSteps.find((s) => s >= rawStepSec) ?? 1800;
 
-    const firstVisibleSec = Math.max(0, Math.floor(scrollLeft / zoomPxPerSec / stepSec) * stepSec);
+    const firstVisibleSec = Math.max(0, Math.floor(scrollLeft / effectiveZoom / stepSec) * stepSec);
     const lastVisibleSec = Math.min(
       displayDurationSec,
-      Math.ceil((scrollLeft + viewportWidth) / zoomPxPerSec) + stepSec
+      Math.ceil((scrollLeft + viewportWidth) / effectiveZoom) + stepSec
     );
 
     const ticks: number[] = [];
@@ -442,7 +525,7 @@ export function TimelineContainer({
       ticks.push(t);
     }
     return ticks;
-  }, [displayDurationSec, scrollLeft, viewportWidth, zoomPxPerSec]);
+  }, [displayDurationSec, scrollLeft, viewportWidth, effectiveZoom]);
 
   const handleTrackCanvasClick = (
     e: React.MouseEvent,
@@ -670,26 +753,26 @@ export function TimelineContainer({
           <div className="flex items-center gap-1">
             <button
               type="button"
-              onClick={() => onSetZoom(Math.max(0.15, zoomPxPerSec * 0.72))}
-              title="Herauszoomen"
+              onClick={() => applyZoomAnchored(effectiveZoom * 0.72)}
+              title="Herauszoomen (Strg+Mausrad)"
               className="p-1 rounded hover:bg-[#252b3b] text-slate-300 cursor-pointer"
             >
               <ZoomOut className="w-3.5 h-3.5" />
             </button>
             <input
               type="range"
-              min={0.15}
-              max={30}
-              step={0.15}
-              value={Math.min(30, zoomPxPerSec)}
-              onChange={(e) => onSetZoom(Number(e.target.value))}
+              min={0}
+              max={100}
+              step={1}
+              value={zoomToSlider(effectiveZoom)}
+              onChange={(e) => applyZoomAnchored(sliderToZoom(Number(e.target.value)))}
               className="w-24 accent-sky-400 cursor-pointer"
               aria-label="Timeline-Zoom"
             />
             <button
               type="button"
-              onClick={() => onSetZoom(Math.min(45, zoomPxPerSec * 1.35))}
-              title="Hineinzoomen"
+              onClick={() => applyZoomAnchored(effectiveZoom * 1.35)}
+              title="Hineinzoomen (Strg+Mausrad)"
               className="p-1 rounded hover:bg-[#252b3b] text-slate-300 cursor-pointer"
             >
               <ZoomIn className="w-3.5 h-3.5" />
@@ -698,10 +781,11 @@ export function TimelineContainer({
               type="button"
               onClick={() => {
                 const fitZoom = Math.max(
-                  0.15,
+                  minSafeZoom,
                   (viewportWidth - 40) / Math.max(1, displayDurationSec)
                 );
-                onSetZoom(fitZoom);
+                onSetZoom(Math.min(maxSafeZoom, fitZoom));
+                if (scrollContainerRef.current) scrollContainerRef.current.scrollLeft = 0;
               }}
               title="Gesamte Timeline einpassen"
               className="h-7 px-2 rounded bg-[#1a1f2b] hover:bg-[#252b3b] border border-[#2c3448] text-[11px] text-slate-300 flex items-center gap-1 cursor-pointer"
@@ -797,7 +881,6 @@ export function TimelineContainer({
         {/* Scrollable Multi-Track Canvas with Thick Grab-Friendly Scrollbar */}
         <div
           ref={scrollContainerRef}
-          onWheel={handleWheel}
           onScroll={(e) => setScrollLeft(e.currentTarget.scrollLeft)}
           onMouseMove={(e) => {
             if (!dragState) {
@@ -819,7 +902,7 @@ export function TimelineContainer({
               {rulerTicks.map((t) => (
                 <div
                   key={t}
-                  style={{ left: t * zoomPxPerSec }}
+                  style={{ left: t * effectiveZoom }}
                   className="absolute top-0 bottom-0 border-l border-[#2c3448] pl-1 text-[10px] font-mono text-slate-400 flex items-center pointer-events-none"
                 >
                   {formatTimecodeShort(t)}
@@ -834,7 +917,8 @@ export function TimelineContainer({
                 className="h-10 border-b border-[#272e3f] relative bg-[#12151f]"
               >
                 {compactLayout.pins.map((pin) => {
-                  const x = pin.compactTime * zoomPxPerSec;
+                  const x = pin.compactTime * effectiveZoom;
+                  if (x < visLeft || x > visRight) return null;
                   const isSel = selectedEntity?.type === 'cut' && selectedEntity.id === pin.cut.id;
                   const isHovered = hoveredPinId === pin.id;
                   return (
@@ -860,9 +944,9 @@ export function TimelineContainer({
                           onPlayheadChange(pin.sourceStart);
                         }}
                         title={`${CATEGORY_LABELS[pin.cut.category]} (-${pin.duration.toFixed(1)}s): ${pin.cut.reason}\nDoppelklick: In Vollansicht aufklappen`}
-                        className={`px-1.5 h-6 rounded-full border text-[10px] font-mono whitespace-nowrap flex items-center gap-1 transition-all cursor-pointer shadow-sm ${
+                        className={`px-1.5 h-6 rounded-full border text-[10px] font-mono whitespace-nowrap flex items-center gap-1 cursor-pointer ${
                           isSel
-                            ? 'bg-rose-500 border-white text-white scale-105 z-30'
+                            ? 'bg-rose-500 border-white text-white z-30'
                             : isHovered
                               ? 'bg-rose-500/90 border-rose-200 text-white z-30'
                               : pin.cut.source === 'manual'
@@ -872,7 +956,7 @@ export function TimelineContainer({
                       >
                         <span className="w-1.5 h-1.5 rounded-full bg-current shrink-0" />
                         <span>-{pin.duration.toFixed(1)}s</span>
-                        {(isSel || isHovered || zoomPxPerSec >= 3) && (
+                        {(isSel || isHovered || effectiveZoom >= 3) && (
                           <span className="max-w-[90px] truncate font-sans opacity-90">
                             {CATEGORY_LABELS[pin.cut.category].split(' ')[0]}
                           </span>
@@ -885,7 +969,9 @@ export function TimelineContainer({
 
                 {/* Conscious Merge Buttons (🔗) between close adjacent cuts */}
                 {mergeablePairs.map(({ left, right, gapSec }) => {
-                  const midX = sourceToCompact((left.end + right.start) / 2, compactLayout) * zoomPxPerSec;
+                  const midX =
+                    sourceToCompact((left.end + right.start) / 2, compactLayout) * effectiveZoom;
+                  if (midX < visLeft || midX > visRight) return null;
                   return (
                     <button
                       key={`merge-${left.id}-${right.id}`}
@@ -897,7 +983,7 @@ export function TimelineContainer({
                       }}
                       title={`Beide Schnitte bewusst verbinden (${gapSec.toFixed(2)}s Lücke dazwischen)`}
                       style={{ left: midX }}
-                      className="absolute bottom-0.5 -translate-x-1/2 z-30 h-4 px-1 rounded bg-sky-500 hover:bg-sky-400 text-slate-950 text-[9px] font-bold flex items-center gap-0.5 shadow cursor-pointer"
+                      className="absolute bottom-0.5 -translate-x-1/2 z-30 h-4 px-1 rounded bg-sky-500 hover:bg-sky-400 text-slate-950 text-[9px] font-bold flex items-center gap-0.5 cursor-pointer"
                     >
                       <Link2 className="w-2.5 h-2.5" />
                     </button>
@@ -912,8 +998,9 @@ export function TimelineContainer({
               >
                 {project.cuts.map((cut) => {
                   if (cut.collapsedByPadding) return null;
-                  const left = cut.start * zoomPxPerSec;
-                  const width = Math.max(8, (cut.end - cut.start) * zoomPxPerSec);
+                  const left = cut.start * effectiveZoom;
+                  const width = Math.max(8, (cut.end - cut.start) * effectiveZoom);
+                  if (left + width < visLeft || left > visRight) return null;
                   const isSel = selectedEntity?.type === 'cut' && selectedEntity.id === cut.id;
                   const isProtected = effective.protectedCutIds.has(cut.id);
 
@@ -989,7 +1076,8 @@ export function TimelineContainer({
 
                 {/* Conscious Merge Buttons (🔗) in Source Mode */}
                 {mergeablePairs.map(({ left, right, gapSec }) => {
-                  const midX = ((left.end + right.start) / 2) * zoomPxPerSec;
+                  const midX = ((left.end + right.start) / 2) * effectiveZoom;
+                  if (midX < visLeft || midX > visRight) return null;
                   return (
                     <button
                       key={`merge-src-${left.id}-${right.id}`}
@@ -1001,7 +1089,7 @@ export function TimelineContainer({
                       }}
                       title={`Beide Schnitte bewusst verbinden (${gapSec.toFixed(2)}s Lücke dazwischen)`}
                       style={{ left: midX }}
-                      className="absolute top-1/2 -translate-x-1/2 -translate-y-1/2 z-30 h-5 px-1 rounded-full bg-sky-500 hover:bg-sky-400 text-slate-950 text-[9px] font-bold flex items-center shadow cursor-pointer"
+                      className="absolute top-1/2 -translate-x-1/2 -translate-y-1/2 z-30 h-5 px-1 rounded-full bg-sky-500 hover:bg-sky-400 text-slate-950 text-[9px] font-bold flex items-center cursor-pointer"
                     >
                       <Link2 className="w-3 h-3" />
                     </button>
@@ -1022,7 +1110,7 @@ export function TimelineContainer({
                 peaks={activePeaks}
                 sampleRateHz={project.waveform.sampleRateHz}
                 durationSec={project.durationSec}
-                zoomPxPerSec={zoomPxPerSec}
+                zoomPxPerSec={effectiveZoom}
                 scrollLeft={scrollLeft}
                 viewportWidth={viewportWidth}
                 height={waveHeight}
@@ -1037,17 +1125,13 @@ export function TimelineContainer({
               {viewMode === 'compact' && (
                 <div className="absolute inset-0 pointer-events-none">
                   {compactLayout.clips.map((clip) => {
-                    const left = clip.compactStart * zoomPxPerSec;
-                    const width = Math.max(4, clip.duration * zoomPxPerSec);
-                    if (left + width < scrollLeft - 100 || left > scrollLeft + viewportWidth + 100) {
+                    const left = clip.compactStart * effectiveZoom;
+                    const width = Math.max(4, clip.duration * effectiveZoom);
+                    if (left + width < visLeft || left > visRight) {
                       return null;
                     }
-                    const leftPin = compactLayout.pins.find(
-                      (p) => Math.abs(p.sourceEnd - clip.sourceStart) < 0.08
-                    );
-                    const rightPin = compactLayout.pins.find(
-                      (p) => Math.abs(p.sourceStart - clip.sourceEnd) < 0.08
-                    );
+                    const leftPin = pinMaps.byEnd.get(Math.round(clip.sourceStart * 10));
+                    const rightPin = pinMaps.byStart.get(Math.round(clip.sourceEnd * 10));
                     return (
                       <div
                         key={clip.id}
@@ -1105,18 +1189,17 @@ export function TimelineContainer({
                     );
                   })}
 
-                  {/* Crisp vertical red seam lines connecting pins down through the clip track */}
+                  {/* Crisp vertical red seam lines connecting pins down through the clip track (virtualized) */}
                   {compactLayout.pins.map((pin) => {
-                    const x = pin.compactTime * zoomPxPerSec;
+                    const x = pin.compactTime * effectiveZoom;
+                    if (x < visLeft || x > visRight) return null;
                     const isSel = selectedEntity?.type === 'cut' && selectedEntity.id === pin.cut.id;
                     return (
                       <div
                         key={`seam-${pin.id}`}
                         style={{ left: x }}
                         className={`absolute top-0 bottom-0 -translate-x-1/2 pointer-events-none ${
-                          isSel
-                            ? 'w-0.5 bg-rose-400 shadow-[0_0_8px_rgba(251,113,133,0.9)]'
-                            : 'w-px bg-rose-500/75'
+                          isSel ? 'w-0.5 bg-rose-400' : 'w-px bg-rose-500/75'
                         }`}
                       />
                     );
@@ -1153,6 +1236,7 @@ export function TimelineContainer({
                 const left = timeToX(rz.start);
                 const right = timeToX(rz.end);
                 const width = Math.max(8, right - left);
+                if (left + width < visLeft || left > visRight) return null;
                 const isSel = selectedEntity?.type === 'redzone' && selectedEntity.id === rz.id;
                 return (
                   <div
@@ -1223,7 +1307,7 @@ export function TimelineContainer({
             {/* TRACK 4: Synchronized Transcript Strip */}
             <TranscriptTrack
               transcript={project.transcript}
-              zoomPxPerSec={zoomPxPerSec}
+              zoomPxPerSec={effectiveZoom}
               scrollLeft={scrollLeft}
               viewportWidth={viewportWidth}
               playheadSec={playheadSec}
@@ -1235,6 +1319,7 @@ export function TimelineContainer({
             {/* Episode Split Lines */}
             {project.episodeSplits.map((ep) => {
               const x = timeToX(ep.time);
+              if (x < visLeft || x > visRight) return null;
               const isSel = selectedEntity?.type === 'episode' && selectedEntity.id === ep.id;
               return (
                 <div

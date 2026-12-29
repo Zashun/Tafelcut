@@ -228,6 +228,10 @@ python main.py --mode find-highlights --project-json <in.json> --output-json <ou
 28. **Version 0.9.4 – Schlanker ~7-MB-Installer & einmaliger FFmpeg-Download im Ein-Klick-Setup (`tauri.conf.json`, `system_check.rs`, `release-local.ps1`, `release.yml`):**
     - `ffmpeg.exe` & `ffprobe.exe` werden nicht mehr in jeden Update-Installer eingebacken (Installer schrumpft von ~178 MB auf wenige MB → Sekunden-Upload & Sekunden-Update).
     - `ensure_ffmpeg_available_for_setup()` lädt auf neuen PCs beim Ein-Klick-Setup einmalig `ffmpeg-release-essentials.zip` direkt per HTTP-Stream nach `%APPDATA%\Tafelcut\bin\` (überlebt alle künftigen App-Updates dauerhaft).
+29. **Version 0.9.5 – Bugfix Blackscreen beim Timeline-Zoom & funktionierendes `Strg+Mausrad` (`TimelineContainer.tsx`, `WaveformCanvas.tsx`):**
+    - **Vollständige Viewport-Virtualisierung** für Schnitt-Pins, Seam-Lines, Cut-Blöcke, Merge-Buttons, Red Zones & Folgen-Marker + `O(1)` Pin-Map statt `O(N²)`.
+    - **WebView2-GPU-Schutz:** Dynamisches Zoom-Limit (`timelineWidthPx <= 120.000 px`), logarithmischer Zoom-Slider (`0..100`) und Canvas-DPR-Begrenzung (`<= 1.5`) verhindern zuverlässig den WebView2-GPU-Compositor-Crash (schwarzes Fenster) bei langen 4h+-Aufnahmen.
+    - **Natives `{ passive: false }` Wheel-Event:** `Strg + Mausrad` blockiert jetzt zuverlässig den Browser-Zoom und zoomt stattdessen flüssig auf den Mauszeiger in der Timeline.
 
 ---
 

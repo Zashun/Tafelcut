@@ -51,18 +51,20 @@ export function WaveformCanvas({
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const width = Math.max(100, Math.floor(viewportWidth));
-    const h = Math.max(56, Math.floor(height));
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const width = Math.min(4096, Math.max(100, Math.floor(viewportWidth)));
+    const h = Math.min(512, Math.max(56, Math.floor(height)));
+    const dpr = Math.min(1.5, window.devicePixelRatio || 1);
 
-    canvas.width = width * dpr;
-    canvas.height = h * dpr;
+    const targetW = Math.max(1, Math.floor(width * dpr));
+    const targetH = Math.max(1, Math.floor(h * dpr));
+    if (canvas.width !== targetW) canvas.width = targetW;
+    if (canvas.height !== targetH) canvas.height = targetH;
     canvas.style.width = `${width}px`;
     canvas.style.height = `${h}px`;
 
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
-    ctx.scale(dpr, dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, width, h);
 
     if (peaks.length === 0 || durationSec <= 0) return;
